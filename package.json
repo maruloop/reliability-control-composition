@@ -1,0 +1,22 @@
+{
+  "name": "reliability-control-composition",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zenn workspace for Reliability Control Composition",
+  "scripts": {
+    "preview": "zenn preview"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/maruloop/reliability-control-composition.git"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/maruloop/reliability-control-composition#readme",
+  "packageManager": "pnpm@12.25.1",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "zenn-cli": "^0.5.15"
+  }
+}

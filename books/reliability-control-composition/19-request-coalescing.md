@@ -2,7 +2,11 @@
 title: "19-1 Request Coalescing — キャッシュ失効時の負荷集中を防ぐ"
 ---
 
-## Request Coalescingを単独で導入する
+## 同時missが同じサービスCの処理を重複させる
+
+前章までのBFFはfresh値、stale値、negative結果をCacheで扱います。期限切れやmissが同じ時刻に到着すると、要求がそれぞれサービスCを呼び、同じKeyの処理が重複します。Replicaが増えると重複数も増え、サービスAとサービスBの必須情報を返す共有枠まで圧迫します。
+
+## Request Coalescingで同じ取得結果を共有する
 
 Cache missが同じKeyに同時到着したとき、BFFは一つのin-flight取得を作り、後続要求をその結果へ参加させます。Keyにはユーザー、機能、認可スコープ、バージョンを含め、サービスAとサービスBの必須情報を誤って共有しません。成功、404、Fallback、5xxは結果の型を保って配布します。
 

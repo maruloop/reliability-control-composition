@@ -2,9 +2,15 @@
 title: "2-1 Rate Limiting — 正常な拒否と障害を区別する"
 ---
 
+## リクエストが集中すると、引き受けた処理まで遅れる
+
+BFFの集約APIは、リクエストに必要な情報をサービスAから取得します。ある時間帯にサービスAへ処理能力を超えるリクエストが集中し、それをすべて受け付けると、実行枠が埋まって待ちが増えます。すでに引き受けた処理も資源を取り合い、ユーザーが集約結果を待てる時間に間に合わなくなることがあります。
+
+サービスAでその周期に使える処理能力には限りがあります。追加の要求をどの時点まで引き受ければ、先に受け付けた処理を進められるでしょうか。
+
 ## サービスAが独自に受付を制御する
 
-サービスAにリクエストが集中したとき、すべてを受け付けると、すでに引き受けた処理も遅れることがあります。サービスAのチームは、自分たちの処理能力を守るためにRate Limiterを導入します。
+この状況に対して、サービスAのチームは、自分たちの処理能力を守るためにRate Limiterを導入します。受付件数を数え、上限に達したときは新しい要求の処理を始める前に拒否します。
 
 ## 何を見て受付を決めるか
 
@@ -40,7 +46,9 @@ flowchart LR
 
 ## 代表的な実装
 
-NGINXの `limit_req` は、設定したキーごとの要求レートをleaky bucket方式で制御します。バースト時にどれだけ要求を許容するか、許容した要求に遅延を入れるかを設定できます。制限によって拒否する応答は `limit_req_status` で指定でき、既定値は `503` です。[NGINX — ngx_http_limit_req_module](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html)
+サービスAの各ReplicaにEnvoyを一つずつ置く構成では、HTTP Local Rate LimitフィルターでReplicaごとに受付を制限できます。フィルターは既定でEnvoyプロセス内でトークンバケットを共有し、リクエストを一件通すごとにトークンを一つ使います。バケットの容量で一度に受け付けられる件数の上限を、補充数と補充間隔で継続して受け付けられるレートを決めます。トークンが尽きたときはリクエストを拒否し、`status` を `503` に設定すれば、この章と同じ応答を返せます。[Envoy — Local rate limit](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/local_rate_limit_filter)
+
+サービスA全体で上限を共有する場合は、HTTP Rate Limitフィルターから外部のRate Limit Serviceに問い合わせます。各Envoyが同じ制限キー（ディスクリプター）を送り、Rate Limit Serviceがそのキーのカウンターを共有すれば、どのReplicaに届いたリクエストも同じ上限の対象になります。拒否の応答は `rate_limited_status` で `503` に設定できます。[Envoy — Global rate limit](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/rate_limit_filter)
 
 ## Circuit Breakerと組み合わせると何が起きるか
 

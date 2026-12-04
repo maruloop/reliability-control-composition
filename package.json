@@ -4,7 +4,7 @@
   "private": true,
   "description": "Zenn workspace for Reliability Control Composition",
   "scripts": {
-    "preview": "zenn preview",
+    "preview": "node scripts/book.mjs preview",
     "book:stage": "node scripts/book.mjs stage",
     "preview:all": "node scripts/book.mjs preview-all",
     "preview:release": "node scripts/book.mjs preview-release"

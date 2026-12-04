@@ -2,21 +2,32 @@
 title: "9-1 Deadline Propagation — 残された時間で処理を選ぶ"
 ---
 
-## Deadlineを予算として扱う
+## BFFで時間を使っても、下流の待機時間は短くならない
 
-ユーザーの期限が500 ms、BFFで350 ms経過し、返却に20 msを予約したとします。残り130 msではサービスAとサービスBのRPCを開始できますが、推定200 msの任意のサービスCは送信しません。送信しないことはサービスCの障害観測ではありません。CBのprobe slotにも、十分なDeadlineを持つ試行だけを割り当てます。
+クライアントがBFFの集約APIを500ミリ秒まで待つとします。BFFでキューを待ち、前処理を終えた時点ですでに350ミリ秒が経過しました。ユーザーに応答を返せるまで、残りは150ミリ秒です。
+
+ここから任意の情報を得るために、200ミリ秒かかると見込まれるサービスCへの呼び出しを始めたとします。サービスCが独自の待機期限しか知らなければ、BFFが集約結果を返せる時間を過ぎた後も処理を続けられます。サービスCの結果はそのリクエストに使えず、サービスC自身の処理枠と、その応答を待つBFFの枠を使います。
+
+## Deadlineを下流へ伝える
+
+呼び出し元が結果を使える期限をDeadlineと呼びます。BFFがサービスA、サービスB、サービスCを呼ぶときに、元のDeadlineから残り時間を伝えれば、下流も処理を始めるか判断できます。引き継いだ期限内でさらに別の呼び出しを行う場合も、その時点で残った時間を使います。
+
+たとえば、残った150ミリ秒から集約と返却のために20ミリ秒を取っておくと、下流に使えるのは130ミリ秒です。サービスAに50ミリ秒、サービスBに100ミリ秒がかかる見込みなら、両方を並行に実行できます。サービスCの任意情報に200ミリ秒が必要な見込みなら、その呼び出しは始めません。
 
 ```mermaid
 flowchart LR
     Client["Client App"] --> BFF["BFF"]
-    BFF -->|"Deadline 130 ms"| A["Service A"]
-    BFF -->|"Deadline 130 ms"| B["Service B"]
-    BFF -.->|"No send: insufficient time"| C["Service C"]
+    BFF -->|"Budget: 130 ms"| A["Service A"]
+    BFF -->|"Budget: 130 ms"| B["Service B"]
+    BFF -.->|"Do not send: insufficient time"| C["Service C"]
 ```
 
-HTTP `Timeout`の伝播だけでなく、残り時間を処理予算として扱う設計を採用します。[Envoy timeout](https://www.envoyproxy.io/docs/envoy/latest/faq/configuration/timeouts) [9-2 合成・分析・検証へ進む](./09-deadline-propagation-analysis)
+## 代表的な実装
 
-[9-3 設計判断](./09-deadline-propagation-decisions)
-選べる設定は返却予約、下流推定コスト、必須・任意の優先度、失効時の省略方針です。Deadline 500ms、BFF経過350ms、返却予約20msなら残り130msとなり、推定50msのサービスAと100msのサービスBを実行し、推定200msの任意サービスCを未送信にします。未送信は障害観測ではなく、Retryは元Deadlineを延長しません。
+gRPCのDeadlineは、呼び出し元が応答を待てる時点を指定します。Deadline Propagationでは、次のRPCに期限を引き継ぎ、転送時に経過した時間を差し引きます。アプリケーションは、その残り時間に対して実行コストを見積もり、呼び出しを開始するか決められます。[gRPC — Deadlines](https://grpc.io/docs/guides/deadlines/)
 
-既存制御との接点は、サービスAとサービスBを必須、サービスCを任意とする集約APIです。Deadline不足による未送信はサービスCの障害ではなく、CBの失敗率へ入れません。Retryは元のDeadlineを延長しません。
+## 送らなかった結果を、RetryやCBはどう扱うか
+
+時間が足りずサービスCを呼ばなかった場合、サービスCが失敗したという完了結果はありません。Retryも、元のDeadlineまでに試行する時間が残っているかを見ます。HALF_OPENの復旧試行に時間が短い要求を割り当てると、送信前から不足していた時間を依存先の失敗と取り違えることがあります。第2節では、期限不足、実際に送った呼び出しの失敗、復旧試行の条件をどう区別するかを調べます。[9-2 合成・分析・検証へ進む](./09-deadline-propagation-analysis)
+
+[9-3 設計判断へ進む](./09-deadline-propagation-decisions)

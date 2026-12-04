@@ -77,9 +77,8 @@ lake build
 | 第4〜12章 | `TrafficControl.plan`。登録と健全性、Panic Mode、RetryとHedge、期限、同時実行制限、クラス別の予約を送信案に反映する。 |
 | 第13〜19章 | `ResponseControl.plan` と `ResponseControl.reply`。サービスCの呼び出しと再取得の制御、およびサービスAとサービスBの必須性と応答品質を扱う。 |
 | 第20〜25章 | `Autoscaling` と `ReplicaLifecycle`。総需要による台数の判断、DBの残余枠、Replicaごとの準備・再起動・Draining・理由コードの世代を扱う。 |
-| 第26〜30章 | `DesignReview`。観測だけで判断できる範囲、局所枠の総和、Error Budget、Quota観測の範囲と鮮度、人間のレビューと証明を扱う。 |
 
-`System.plan` は送信案にこれらの制御を適用し、`System.dispatch` が第3章の送信処理を呼ぶ。CBのOPEN、正常な受付拒否、共有Quota、Deadline、同時実行上限と予約枠、Cache hitによる送信抑制、DBとCold Cacheへの追加負荷について、最終の送信判断に対する定理を用意する。第30章のレビューを通る提案は、このシステムを引き継いだ観測と安全制約を使う。
+`System.plan` は送信案にこれらの制御を適用し、`System.dispatch` が第3章の送信処理を呼ぶ。CBのOPEN、正常な受付拒否、共有Quota、Deadline、同時実行上限と予約枠、Cache hitによる送信抑制、DBとCold Cacheへの追加負荷について、最終の送信判断に対する定理を用意する。
 
 モデルには、観測を得た時点の一回の判断と、Loss Scenarioで扱う状態の変化を表す。結論に必要な条件には、観測の範囲・世代・時刻、取得と更新の一貫性、共有予算の分配がある。たとえば複数のBFFの合計を保護するには、各BFFの送信上限の総和が共有容量に収まる必要がある。全章の制御が任意に割り込む長期の復旧や、全Loss Scenarioへの対策は、章ごとに分析・検証の範囲を記録する。
 

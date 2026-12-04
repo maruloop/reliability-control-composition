@@ -2,17 +2,24 @@
 title: "11-1 Hedged Requests — 遅いリクエストを待たない"
 ---
 
-## 遅い末尾が集約APIを止める
+## 一部の遅い呼び出しが集約APIの応答を遅らせる
 
-サービスAの通常応答は50msですが、特定のPartitionを引いた一部の要求だけp99で800msになります。BFFの集約APIはサービスAとサービスBを必須とし、サービスCは任意情報です。サービスAの遅い要求が共有枠を占有すると、サービスBの情報だけで応答できる別機能にも遅延が波及します。
+サービスAの多くの呼び出しは50ミリ秒程度で返る一方、一部はReplica内の待ちで800ミリ秒かかるとします。サービスBの結果が早く届いても、BFFの集約APIはサービスAの結果を待ちます。同じような待ちが重なると、後から来たリクエストにも影響します。
 
-そこでBFFは、最初の試行が300msを超えて未完了なら、別Replicaへ一度だけHedged Requestを送ります。先に成功した応答を採用し、もう一方へCancellationを送ります。サービスAの読み取りは副作用がなく、同じRequest IDを再実行しても結果が変わらない、という前提を置きます。書き込みや二重決済にはこの設定を適用しません。
+このとき、選んだReplicaが応答を返すまで、別のReplicaにまだ処理の余力があっても使えません。先の呼び出しが失敗してからRetryする方針では、失敗と分かるまで新しい試行は始まりません。
+
+## Hedged Requestsで遅い処理を待つ時間を抑える
+
+Hedged Requestsでは、先の呼び出しが一定時間のうちに返らない場合に、別のReplicaでも同じ操作を実行します。先に成功した結果を使います。追加の試行も処理枠を使うので、許可する範囲と追加試行の上限を決めます。
+
+そこでBFFは、最初の試行が300msを超えて未完了なら、別Replicaへ一度だけHedged Requestを送ります。先に成功した応答を採用し、もう一方へCancellationを送ります。サービスAの読み取りは副作用を持たず、どちらの成功結果を使っても要件を満たすとします。書き込みや二重決済にはこの設定を適用しません。
 
 ```mermaid
 sequenceDiagram
     participant BFF
     participant R1 as Service A Replica 1
     participant R2 as Service A Replica 2
+    participant ServiceB as Service B
     BFF->>R1: Primary read (300ms hedge delay)
     BFF->>R2: Hedge read
     R2-->>BFF: First successful response
@@ -42,5 +49,3 @@ Envoyのhedging設定には遅延、最大試行数、Cancellationの考慮が�
 [11-2 合成・分析・検証へ進む](./11-hedged-requests-analysis)
 
 [11-3 設計判断へ進む](./11-hedged-requests-decisions)
-
-既存制御との接点は、サービスAとサービスBを必須、サービスCを任意とする集約APIです。HedgeはRetryと共有Budgetを使い、CBのOPENやAdmission拒否503を遅延と混同しません。Cancellation未確認の処理はin-flightとして残します。

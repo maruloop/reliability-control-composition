@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { watch } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -68,7 +69,7 @@ async function stage(bookInfo, through) {
   console.log('Staged through ' + through + ' (' + included.length + ' Zenn pages).')
 }
 
-async function preview(bookInfo, sections, options) {
+async function preview(bookInfo, sections, options, watchSource) {
   const all = new Set(bookInfo.all)
   if (!sections.length || sections.some((name) => !all.has(name))) {
     throw new Error('Expected existing chapter slugs in the Zenn configuration.')
@@ -78,24 +79,41 @@ async function preview(bookInfo, sections, options) {
   try {
     const destination = join(workspace, 'books', slug)
     await mkdir(destination, { recursive: true })
-    await Promise.all(sections.map(async (name) => {
+    const copyChapter = async (name) => {
       const source = await readFile(join(book, name + '.md'), 'utf8')
       await writeFile(join(destination, name + '.md'), visibleLinks(source, included, all))
-    }))
+    }
+    await Promise.all(sections.map(copyChapter))
     await writeFile(join(destination, 'config.yaml'), withChapterList(bookInfo.config, sections))
     await symlink(join(root, 'images'), join(workspace, 'images'))
     const zenn = join(root, 'node_modules', '.bin', 'zenn')
-    const child = spawn(zenn, ['preview', '--no-watch', ...options], { cwd: workspace, stdio: 'inherit' })
-    const interrupt = () => child.kill('SIGINT')
-    const terminate = () => child.kill('SIGTERM')
-    process.once('SIGINT', interrupt)
-    process.once('SIGTERM', terminate)
+    const live = watchSource && !options.includes('--no-watch')
+    let pending = Promise.resolve()
+    const watcher = live ? watch(book, (_event, filename) => {
+      if (!filename?.endsWith('.md')) return
+      const name = filename.slice(0, -3)
+      if (!included.has(name)) return
+      pending = pending.then(() => copyChapter(name)).catch((error) => {
+        if (error.code !== 'ENOENT') console.error(error.message)
+      })
+    }) : undefined
+    const watchOptions = live || options.includes('--no-watch') ? [] : ['--no-watch']
     try {
-      const [code] = await once(child, 'exit')
-      process.exitCode = code ?? 0
+      const child = spawn(zenn, ['preview', ...watchOptions, ...options], { cwd: workspace, stdio: 'inherit' })
+      const interrupt = () => child.kill('SIGINT')
+      const terminate = () => child.kill('SIGTERM')
+      process.once('SIGINT', interrupt)
+      process.once('SIGTERM', terminate)
+      try {
+        const [code] = await once(child, 'exit')
+        process.exitCode = code ?? 0
+      } finally {
+        process.removeListener('SIGINT', interrupt)
+        process.removeListener('SIGTERM', terminate)
+      }
     } finally {
-      process.removeListener('SIGINT', interrupt)
-      process.removeListener('SIGTERM', terminate)
+      watcher?.close()
+      await pending
     }
   } finally {
     await rm(workspace, { recursive: true, force: true })
@@ -106,9 +124,9 @@ const [command, ...argumentsForCommand] = process.argv.slice(2)
 const bookInfo = await readBook()
 if (command === 'stage' && argumentsForCommand.length === 1) {
   await stage(bookInfo, argumentsForCommand[0])
-} else if (command === 'preview-release' || command === 'preview-all') {
+} else if (['preview', 'preview-release', 'preview-all'].includes(command)) {
   const sections = command === 'preview-release' ? bookInfo.staged : bookInfo.all
-  await preview(bookInfo, sections, argumentsForCommand)
+  await preview(bookInfo, sections, argumentsForCommand, command === 'preview')
 } else {
-  throw new Error('Usage: pnpm book:stage <chapter>-<1|3>, pnpm preview:release, or pnpm preview:all')
+  throw new Error('Usage: pnpm book:stage <chapter>-<1|3>, pnpm preview, pnpm preview:release, or pnpm preview:all')
 }

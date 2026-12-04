@@ -1,0 +1,10 @@
+title: "信頼性を支える制御機構の設計と合成"
+summary: |
+  Circuit BreakerやRate Limiterは、それぞれ仕様どおりに動いても、組み合わせるとユーザーが使えるはずの機能を止めることがあります。
+  一つのBFFを題材に、制御器が何を観測し、何を変え、その判断が別の制御にどう届くかをSTPAの制御構造として考えます。安全制約や反例を使い、信頼性のための設計を一章ずつ発展させます。
+topics: ["sre", "stpa", "アーキテクチャ", "形式検証"]
+published: false
+price: 0
+chapters:
+  - introduction
+  - 01-circuit-breaker

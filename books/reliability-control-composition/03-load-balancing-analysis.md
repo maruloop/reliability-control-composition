@@ -5,7 +5,7 @@ title: "3-2 合成・分析・検証 — 観測範囲と遮断範囲を合わせ
 :::message
 この節ではSTPAで、BFFのサービスA向けCB、Load Balancer（LB）、サービスAのReplicaごとのRate Limiterを合成します。Z3Pyで、局所的な受付拒否からサービスA全体が遮断される条件と、送信先を選ぶときの安全制約を確かめます。
 
-分析と検証の手順を飛ばし、実務上の判断から読むこともできます。[3-3 設計判断へ進む](./03-load-balancing-decisions)
+分析と検証の手順は専門的な内容です。実務上の判断から読むこともできます。[3-3 設計判断へ進む](./03-load-balancing-decisions)
 :::
 
 ## 1. 分析の目的を定める
@@ -129,7 +129,10 @@ lb = session.extend(
     ControllerContract(
         "A3: quota observation",
         lambda s: s["quota_observed"] <= s["quota_actual"],
-        lambda s: s["sent"] <= s["quota_observed"],
+        lambda s: And(s["sent"] <= s["quota_observed"],
+                      s["sent"] <= s["replica_observed"],
+                      s["limiter_admitted"] == s["sent"],
+                      s["limiter_total_arrivals"] == s["sent"]),
         lambda s: s["sent"] <= s["quota_actual"],
     )
 )

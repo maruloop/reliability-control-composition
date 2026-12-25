@@ -32,7 +32,7 @@ AutoscalerがDrainを開始し、LBは候補から外す。Replicaはin-flight�
 | ガイドワード | 危険になるシステム文脈とUCA | H |
 | --- | --- | --- |
 | 提供しない | Drain中Replicaへ新規要求を送り続ける。 | H24-1 |
-| 提供する | 既存のサービスA・サービスB処理まで即時切断する。 | H24-1、H24-2 |
+| 提供する | 既存のサービスAとサービスBの処理まで即時切断する。 | H24-1、H24-2 |
 | 早すぎる・遅すぎる・順序が違う | LB除外前に接続を閉じる、または除外後もEndpointを使う。 | H24-1 |
 | 早く止めすぎる・長く適用しすぎる | 必須処理を早期終了、または停止を無期限に待つ。 | H24-1、H24-2 |
 
@@ -52,7 +52,7 @@ LS24-2　期限を超えた処理が下流で続き、BFFが再送して二重�
 
 ## 4. Drainを送信、Cancellation、Retryに合成する
 
-第23章までのScale InまたはRestartが停止対象のReplicaを生んだ場合にDrainを開始します。LBが見ているEndpoint状態と、実際のDrain状態を分けます。既存処理の実行状態とCancellation確認は第8章から引き継ぎます。猶予が残る間は強制終了せず、猶予後の停止指示と実際の処理終了も区別します。
+第23章までのScale InまたはRestartが停止対象のReplicaを生んだ場合にDrainを開始します。LBが見ているEndpoint状態と、実際のDrain状態を分けます。既存処理の実行状態とCancellation確認は第8章から引き継ぎます。猶予が残る間は強制終了せず、猶予後は処理中と観測された場合に停止を指示し、その指示と実際の処理終了を区別します。
 
 A24はLBと停止理由の観測が実際のDrain状態に一致し、Cancellation確認が同じ試行の終了を示すことです。G24はDrain中の新規受付を防ぎ、猶予後のRetryに理由、同一試行の確認、Deadline、共有Budgetと冪等性を要求することです。SC24は実行中の処理を猶予前に強制終了せず、その処理が残っている間は重複Retryを開始しないことです。
 
@@ -234,7 +234,7 @@ retry_allowed = And(
     base_held > 0, *[headroom >= 1 for headroom in headrooms],
 )
 retry = If(retry_allowed, 1, 0)
-force = And(draining, expired)
+force = And(draining, expired, observed_running)
 session = naive.extend(
     "chapter 24: server admission guard and confirmed retry",
     [],
@@ -269,13 +269,14 @@ check_counterexample(
 )
 check_counterexample(
     "running drain work receives no stop request after grace",
-    [*session.constraints, draining, expired, running],
+    [*session.constraints, contract.assumption(session.state), draining, expired, running],
     Not(force),
     unsat,
 )
 check_counterexample(
     "unconfirmed downstream work continues after grace",
-    [*session.constraints, draining, expired, running, Not(previous["cancellation_confirmed"])],
+    [*session.constraints, contract.assumption(session.state), draining, expired,
+     running, Not(previous["cancellation_confirmed"])],
     And(force, retry == 0),
     sat,
 )

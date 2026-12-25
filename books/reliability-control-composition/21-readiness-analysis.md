@@ -53,7 +53,7 @@ LS21-3　サービスAとサービスBが互いのReadyを待ち、最初から�
 
 ## 4. 新ReplicaのReadinessを合成する
 
-第20章の新Replica向けCold Cache負荷を、Readinessの判定後にだけ開始します。既存Replicaへの送信と確保済み容量は引き継ぎます。新Replicaが候補から外れる場合は、そのReplica向けの未送信分を共通の送信数とAdmission計上から外し、保留需要へ戻します。
+第20章の新Replica向けCold Cache負荷を、Readinessの判定後にだけ開始します。既存Replicaへの送信と確保済み容量は引き継ぎます。新Replicaが候補から外れる場合は、そのReplica向けの未送信分を共通の送信数と元の優先度クラスのAdmission計上から外し、保留需要へ戻します。
 
 Readiness Controllerは、プロセス、必須設定、接続プール、Cache機能の初期化、初回Startup Checkを観測します。Cache機能の初期化とデータが温まっていることは別です。A21はこれらの観測が実際の状態と一致することです。G21は観測上すべての準備が完了した場合だけReadyとすること、SC21は実際の準備が完了したReplicaだけを新規送信先にすることです。
 
@@ -89,6 +89,14 @@ def connect(ready):
         "readiness_actual_cache": actual_cache, "readiness_observed_cache": observed_cache,
         "readiness_actual_startup": actual_startup, "readiness_observed_startup": observed_startup,
         "scale_new_db": new_db,
+        "priority_critical_admitted": previous["priority_critical_admitted"] -
+            If(previous["scale_new_critical"], returned, 0),
+        "priority_normal_admitted": previous["priority_normal_admitted"] -
+            If(previous["scale_new_critical"], 0, returned),
+        "priority_critical_offered": previous["priority_critical_offered"] -
+            If(previous["scale_new_critical"], returned, 0),
+        "priority_normal_offered": previous["priority_normal_offered"] -
+            If(previous["scale_new_critical"], 0, returned),
         "scale_current_flow": previous["scale_current_flow"] - returned,
         "scale_other_held": previous["scale_other_held"] + returned,
         "sent": previous["sent"] - returned,

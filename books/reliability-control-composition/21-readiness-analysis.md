@@ -40,7 +40,7 @@ Startup Checkは初回の依存応答、ReadinessはLB候補への参加、Autos
 
 | ガイドワード | 危険になるシステム文脈とUCA | H |
 | --- | --- | --- |
-| 提供しない | サービスA・サービスBの必須接続を確認せず起動する。 | H21-1 |
+| 提供しない | サービスAとサービスBの必須接続を確認せず起動する。 | H21-1 |
 | 提供する | 任意のサービスCまで必須にして候補を失う。 | H21-2 |
 | 早すぎる・遅すぎる・順序が違う | Cache準備前に確認を終える、または循環依存で待ち続ける。 | H21-1 |
 | 早く止めすぎる・長く適用しすぎる | 復旧済みのReplicaを再確認せずNot Readyに固定する。 | H21-2 |
@@ -196,6 +196,13 @@ check_counterexample(
     session.constraints,
     And(ready, Not(actual_local_ready)),
     sat,
+)
+check_counterexample(
+    "initialized replica fails readiness under accurate observation",
+    [*session.constraints, contract.assumption(session.state),
+     previous["scale_new_ready"], actual_local_ready],
+    Not(ready),
+    unsat,
 )
 check_counterexample(
     "initialized replica remains ready during a later dependency outage",

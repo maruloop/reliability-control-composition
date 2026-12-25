@@ -3,7 +3,7 @@ title: "6-2 合成・分析・検証 — 失敗を再試行するときの上限
 ---
 
 :::message
-STPAを使い、RetryがBFFの送信、サービスAの受付、CBの遮断にどう影響するかを分析します。
+STPAを使い、RetryがBFFの送信、サービスAの受付、CBの遮断にどう影響するかを分析します。Z3Pyで行う前提条件と安全制約の検証は専門的な内容です。
 
 設計上の結論から読む場合は、第3節に進めます。[6-3 設計判断へ進む](./06-retry-decisions)
 :::
@@ -41,60 +41,178 @@ Retryの制御器は、完了結果、残り時間、元の要求と追加試行
 2. LS6-2　同時に失敗した2件が同じ100 msのBackoffを使うと、2件とも同じ時刻に再送されます。受付余力を超えた再送が同じ時点に重なると、再び拒否が返ります。［H6-1 → L6-1］
 3. LS6-3　更新が確定した後に応答が失われます。サービスAが同じ操作を識別できずに再送を受け付けると、ユーザーの操作が二重に確定します。［H6-2 → L6-2］
 
-## 5. 試行数と再実行の前提をLeanで確かめる
+## 5. Retryが受付側の前提を破るか
 
-```lean
-namespace RetryBudget
+第2章のRate Limiterには、受付に到達する負荷が入口の処理能力以内であるというAssumption A2があります。サービスAの受付後の処理を制限できても、受付前に必要な接続や拒否処理の費用はなくなりません。Retryが到達数を増やすと、この前提が破られる可能性があります。
 
-def totalAttempts (clientAttempts bffAttempts : Nat) : Nat :=
-  clientAttempts * bffAttempts
+第1〜5章の `session` にRetry Controllerを接続し、Retryを送るときは同じCB、候補、Replica予算、共有Quota、BFF共有枠を通します。合成前の送信数が入口の処理能力以内という条件で、Retryを追加した後の前提違反と実際の過負荷をそれぞれ調べます。
 
-def allowedRetries (budget demanded : Nat) : Nat := min budget demanded
+新たな契約A6は「再送対象が冪等であるか、同じ操作を識別し、サービスAが重複を排除できること」です。G6は追加試行をRetry Budget以内に抑えること、SC6は再実行条件を満たさない操作を再送しないことです。予算にはサービスAの受付入口の残余枠も反映します。
 
-def retryTime (failedAt backoff offset : Nat) : Nat :=
-  failedAt + backoff + offset
+次のコードは `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 6` で、第1章から順に実行します。
 
-def mayReplay (idempotent sameKey deduplicates : Bool) : Bool :=
-  idempotent || (sameKey && deduplicates)
+```python
+from z3 import And, Bool, If, Implies, Int, Not, Or, sat, unsat
 
-theorem localRetryBoundsCanExceedGlobalBudget (clientLimit bffLimit clientDemand bffDemand globalLimit : Nat)
-    (clientUsesLimit : clientLimit ≤ clientDemand) (bffUsesLimit : bffLimit ≤ bffDemand)
-    (combinedExceeds : globalLimit < clientLimit * bffLimit) :
-    let clientAttempts := min clientLimit clientDemand
-    let bffAttempts := min bffLimit bffDemand
-    clientAttempts ≤ clientLimit ∧ bffAttempts ≤ bffLimit ∧
-      globalLimit < totalAttempts clientAttempts bffAttempts := by
-  simp [totalAttempts, Nat.min_eq_left clientUsesLimit, Nat.min_eq_left bffUsesLimit, combinedExceeds]
+from verification.z3_model import ControllerContract, check_counterexample, check_guarantee
 
-theorem differentOffsetsSpreadAttempts (failedAt backoff first second : Nat) (different : first ≠ second) :
-    retryTime failedAt backoff first ≠ retryTime failedAt backoff second := by
-  simp [retryTime, different]
+previous = session.state
+client_attempts, bff_attempts = Int("c6_client_attempts"), Int("c6_bff_attempts")
+client_limit, bff_limit = Int("c6_client_limit"), Int("c6_bff_limit")
+global_limit = Int("c6_global_limit")
+check_counterexample(
+    "LS6-1: independent local limits exceed the global limit",
+    [client_attempts > 0, bff_attempts > 0, client_limit > 0,
+     bff_limit > 0, global_limit > 0,
+     client_attempts <= client_limit, bff_attempts <= bff_limit],
+    client_attempts * bff_attempts > global_limit,
+    sat,
+    [client_attempts, bff_attempts, client_limit, bff_limit, global_limit],
+)
 
-theorem replayNeedsDeduplication (sameKey : Bool) :
-    mayReplay false sameKey false = false := by
-  simp [mayReplay]
+failed_at, backoff = Int("c6_failed_at"), Int("c6_backoff")
+offset1, offset2 = Int("c6_offset1"), Int("c6_offset2")
+time1, time2 = failed_at + backoff + offset1, failed_at + backoff + offset2
+clock_conditions = [failed_at >= 0, backoff >= 0, offset1 >= 0, offset2 >= 0]
+check_counterexample(
+    "LS6-2: identical backoff and offset synchronize retries",
+    [*clock_conditions, offset1 == offset2],
+    time1 == time2,
+    sat,
+    [failed_at, backoff, offset1, offset2],
+)
+check_guarantee(
+    "different offsets separate these two retry times",
+    clock_conditions,
+    offset1 != offset2,
+    time1 != time2,
+)
 
-theorem withinBudget (budget demanded : Nat) : allowedRetries budget demanded ≤ budget :=
-  Nat.min_le_left _ _
+requested = Int("c6_retry_requested")
+retry_budget = Int("c6_retry_budget")
+retryable = Or(previous["actual_failures"] > 0,
+               previous["limiter_refusals"] > 0, previous["cb_open"])
+idempotent = Bool("c6_idempotent")
+same_key = Bool("c6_same_key")
+deduplicates = Bool("c6_deduplicates")
+first_completed = Bool("c6_first_completed")
+safe_replay = Or(idempotent, And(same_key, deduplicates))
+unsafe_retry = If(retryable, requested, 0)
 
-end RetryBudget
+
+def dispatch(offered):
+    amount = If(offered < previous["replica_observed"], offered, previous["replica_observed"])
+    amount = If(amount < previous["quota_actual"], amount, previous["quota_actual"])
+    pool_free = previous["pool_capacity"] - previous["pool_occupied"]
+    amount = If(amount < pool_free, amount, pool_free)
+    amount = If(And(previous["panic"], previous["panic_budget"] < amount),
+                previous["panic_budget"], amount)
+    return If(previous["cb_applied_open"], 0, amount)
+
+
+unsafe_offered = previous["offered"] + unsafe_retry
+unsafe_sent = dispatch(unsafe_offered)
+frontdoor = previous["limiter_frontdoor_capacity"]
+unsafe = session.extend(
+    "chapter 6: independent retries",
+    [requested >= 0, retry_budget >= 0, frontdoor >= previous["sent"],
+     requested <= previous["actual_samples"] + previous["limiter_refusals"]],
+    {"offered": unsafe_offered, "sent": unsafe_sent,
+     "limiter_admitted": unsafe_sent, "limiter_total_arrivals": unsafe_sent},
+)
+unsafe.check_contracts(
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": sat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": unsat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": sat},
+)
+check_counterexample(
+    "H6-1: retries exceed previously sufficient admission frontdoor capacity",
+    [*unsafe.constraints, previous["limiter_budget"] <= previous["limiter_capacity"]],
+    And(unsafe_retry > 0, unsafe_sent > frontdoor),
+    sat,
+    [previous["sent"], requested, unsafe_sent, frontdoor],
+)
+check_counterexample(
+    "H6-2: completed non-idempotent operation can be replayed",
+    [*unsafe.constraints, retryable, requested > 0, first_completed, ~safe_replay],
+    unsafe_sent > previous["sent"],
+    sat,
+    [requested, unsafe_sent, previous["sent"], idempotent, same_key, deduplicates],
+)
+
+headroom = frontdoor - previous["sent"]
+within_budget = If(requested < retry_budget, requested, retry_budget)
+within_headroom = If(within_budget < headroom, within_budget, headroom)
+permitted_retry = If(And(retryable, safe_replay), within_headroom, 0)
+guarded_offered = previous["offered"] + permitted_retry
+guarded_sent = dispatch(guarded_offered)
+session = unsafe.extend(
+    "chapter 6: shared retry budget and replay guard",
+    [],
+    {
+        "offered": guarded_offered, "sent": guarded_sent,
+        "limiter_admitted": guarded_sent, "limiter_total_arrivals": guarded_sent,
+        "retry_requested": requested, "retry_budget": retry_budget,
+        "retry_permitted": permitted_retry, "retry_safe_replay": safe_replay,
+    },
+).add_contract(
+    ControllerContract(
+        "A6: retry replay safety",
+        lambda s: s["retry_safe_replay"],
+        lambda s: s["retry_permitted"] <= s["retry_budget"],
+        lambda s: Implies(s["retry_permitted"] > 0, s["retry_safe_replay"]),
+    )
+)
+session.check_contracts(
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": sat,
+     "A6: retry replay safety": sat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": unsat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": unsat,
+     "A6: retry replay safety": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": sat,
+     "A6: retry replay safety": unsat},
+)
+check_counterexample(
+    "Retry Budget with reserved headroom overloads the admission frontdoor",
+    session.constraints,
+    guarded_sent > frontdoor,
+    unsat,
+)
+check_counterexample(
+    "retry without idempotency or deduplication is permitted",
+    session.constraints,
+    And(~safe_replay, permitted_retry > 0),
+    unsat,
+)
+
+burst, rate, span = Int("c6_burst"), Int("c6_refill_rate"), Int("c6_span")
+start_tokens, spent = Int("c6_start_tokens"), Int("c6_tokens_spent")
+check_guarantee(
+    "token accounting bounds retries over the interval",
+    [burst >= 0, rate >= 0, span >= 0, start_tokens >= 0, spent >= 0],
+    And(start_tokens <= burst, spent <= start_tokens + rate * span),
+    spent <= burst + rate * span,
+)
 ```
 
-クライアントとBFFがそれぞれの試行数の上限を守っても、各クライアント試行がBFFの再試行を起動すれば、下流への総試行数は二つの上限の積になります。全体の予算と試行数を変数にして、局所上限を守ったまま全体の予算を超える条件を確かめました。同じ失敗時刻・Backoffに異なるJitterを加えれば、再送時刻は分かれます。重複排除の条件には、サービスAが同じ操作を見つけて記録済みの結果を返せることが含まれます。
+| 問い | 結果と条件 |
+| --- | --- |
+| 各層の試行上限を守っても全体の上限を超えるか | SAT。1回のクライアント試行ごとにBFFが複数回試行できるモデルです。 |
+| Retryによって第2章の受付入口の前提と安全制約を破れるか | SAT。追加前の送信は入口容量以内で、Replicaの予算も実余力以内という条件を加えています。 |
+| 確定済みの非冪等操作を重複排除なしで再送できるか | SAT。追加試行が実際の送信数を増やす場合です。 |
+| 予算と入口の残余枠を共有すれば入口を超えるか | UNSAT。追加前の送信を含めた同一の送信経路で上限を適用する場合です。 |
+| 冪等性も重複排除もない操作に再送を許可するか | UNSAT。実際の重複排除が契約どおり動作することはモデル外の前提です。 |
+| Token Bucketの期間中のRetry数 | 期間開始時のToken数がBurst以下で、消費が開始時のTokenと期間内の補充を超えない場合、`spent > burst + rate * span` はUNSATです。 |
 
-## 前章までの制御を含めたLean検証
-
-上流とBFFがそれぞれの試行上限を守っても、各試行がもう一方の試行を起動すると総数は積になります。前の試行から引き継いだ追加枠を同じ送信案に入れると、Retryと後続章のHedgingがともにその上限を使います。枠を配る側で、一度の試行を一度だけ消費として計上します。
-
-:::details Leanで命題を確認する
-
-```lean
-import Reliability
-
-#check Reliability.TrafficControl.independentRetryLayersMultiplyAttempts
-#check Reliability.TrafficControl.planKeepsAttemptBudget
-```
-
-`verification` で `lake build` を実行すると、前章から引き継いだ性質と合わせて検査できます。
-
-:::
+異なるJitter値は、この2件の再送時刻を分離します。多数のユーザーの再送数に決定的な上限を与えるものではありません。Tokenの計上を複数のBFFが共有する場合は、Tokenの取得と補充の原子性、上流でBudgetを回避するRetryがないことが必要です。時間を通じたToken Bucket実装の遷移はここでは検証していません。

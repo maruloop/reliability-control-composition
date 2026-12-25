@@ -56,7 +56,7 @@ LS24-2　期限を超えた処理が下流で続き、BFFが再送して二重�
 
 A24はLBと停止理由の観測が実際のDrain状態に一致し、Cancellation確認が同じ試行の終了を示すことです。G24はDrain中の新規受付を防ぎ、猶予後のRetryに理由、同一試行の確認、Deadline、共有Budgetと冪等性を要求することです。SC24は実行中の処理を猶予前に強制終了せず、その処理が残っている間は重複Retryを開始しないことです。
 
-LBが古い場合でもReplica自身が新規受付を拒否する構成を採用します。拒否された対象分は共通の送信数から外して保留に戻します。Retryを開始する場合は同じCB、Deadline、Throttle、Admission、共有Quotaとpermitを通し、第6章のRetry・Hedge共有Budgetと第8章の確認条件にも加算します。ここでは、対象に割り当てた送信のうち拒否された分だけを戻し、別Replicaへの再配分は表しません。
+LBが古い場合でもReplica自身が新規受付を拒否する構成を採用します。拒否された対象分は共通の送信数と元の優先度クラスから外して保留に戻します。対象分とRetryはそれぞれ重要または通常の一つのクラスとします。Retryを開始する場合は同じCB、Deadline、Throttle、Admission、共有Quotaとpermitを通し、第6章のRetry・Hedge共有Budget、第8章の確認条件、第12章の優先度別予約にも加算します。ここでは、対象に割り当てた送信のうち拒否された分だけを戻し、別Replicaへの再配分は表しません。
 
 次のコードは `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 24` で第1章から累積して実行します。
 
@@ -64,10 +64,13 @@ LBが古い場合でもReplica自身が新規受付を拒否する構成を採�
 from z3 import And, Bool, If, Implies, Int, Not, Or, sat, unsat
 
 from verification.z3_model import ControllerContract, check_counterexample
+from verification.z3_model.components import priority_headroom
 
 previous = session.state
 elapsed, grace = Int("c24_elapsed"), Int("c24_grace")
 targeted = Int("c24_targeted_requests")
+target_critical = Bool("c24_target_is_critical")
+retry_critical = Bool("c24_retry_is_critical")
 observed_drain = Bool("c24_observed_draining")
 observed_reason = Bool("c24_observed_drain_reason")
 observed_running = Bool("c24_observed_running")
@@ -83,7 +86,9 @@ def minimum(left, right):
 
 def connect(drop, retry, force, failure_counted):
     base_sent = previous["sent"] - drop
-    new_db = minimum(previous["scale_new_db"], base_sent)
+    removed_new = If(target_critical == previous["scale_new_critical"],
+                     minimum(previous["scale_new_db"], drop), 0)
+    new_db = previous["scale_new_db"] - removed_new
     total = base_sent + retry
     return {
         "drain_active": draining, "drain_observed": observed_drain,
@@ -98,6 +103,14 @@ def connect(drop, retry, force, failure_counted):
         "scale_current_flow": total,
         "scale_other_held": previous["scale_other_held"] + drop - retry,
         "scale_new_db": new_db, "readiness_new_db": new_db, "slowstart_actual": new_db,
+        "priority_critical_admitted": previous["priority_critical_admitted"] -
+            If(target_critical, drop, 0) + If(retry_critical, retry, 0),
+        "priority_normal_admitted": previous["priority_normal_admitted"] -
+            If(target_critical, 0, drop) + If(retry_critical, 0, retry),
+        "priority_critical_offered": previous["priority_critical_offered"] -
+            If(target_critical, drop, 0) + If(retry_critical, retry, 0),
+        "priority_normal_offered": previous["priority_normal_offered"] -
+            If(target_critical, 0, drop) + If(retry_critical, 0, retry),
         "retry_permitted": previous["retry_permitted"] + retry,
         "cancellation_retry_started": Or(previous["cancellation_retry_started"], retry > 0),
     }
@@ -106,7 +119,9 @@ def connect(drop, retry, force, failure_counted):
 naive_retry = If(And(draining, expired, previous["scale_other_held"] > 0), 1, 0)
 naive = session.extend(
     "chapter 24: stale endpoint and unconfirmed drain retry",
-    [elapsed >= 0, grace > 0, targeted >= 0, targeted <= previous["sent"]],
+    [elapsed >= 0, grace > 0, targeted >= 0, targeted <= previous["sent"],
+     targeted <= If(target_critical, previous["priority_critical_admitted"],
+                    previous["priority_normal_admitted"])],
     connect(0, naive_retry, draining, And(draining, Not(observed_reason))),
 ).add_contract(
     ControllerContract(
@@ -156,7 +171,7 @@ def check_all(composition, unsafe):
                   "A5: registration and readiness feedback", "A6: retry replay safety",
                   "A7: throttle feedback", "A8: cancellation confirmation",
                   "A9: deadline observation and estimate", "A10: permit accounting",
-                  "A24: drain and cancellation observation"}
+                  "A12: priority capacity observation", "A24: drain and cancellation observation"}
         s_sat |= {"A0: BFF pool capacity", "A3: quota observation", "A6: retry replay safety",
                   "A10: permit accounting"}
     composition.check_contracts(
@@ -193,6 +208,8 @@ base_sent = previous["sent"] - drop
 base_admitted = previous["limiter_admitted"] - drop
 base_arrivals = previous["limiter_total_arrivals"] - drop
 base_held = previous["scale_other_held"] + drop
+base_critical = previous["priority_critical_admitted"] - If(target_critical, drop, 0)
+base_normal = previous["priority_normal_admitted"] - If(target_critical, 0, drop)
 headrooms = (
     previous["pool_capacity"] - previous["pool_occupied"] - base_sent,
     previous["permit_bff_limit"] - previous["permit_bff_actual"] - base_sent,
@@ -204,6 +221,7 @@ headrooms = (
     previous["limiter_frontdoor_capacity"] - base_arrivals,
     previous["replica_observed"] - base_sent,
     If(previous["panic"], previous["panic_budget"] - base_sent, 1),
+    priority_headroom(previous, base_critical, base_normal, retry_critical),
 )
 retry_allowed = And(
     draining, expired, observed_reason, previous["timeout_expired"],
@@ -236,10 +254,23 @@ check_counterexample(
     And(retry > 0, running),
     unsat,
 )
+priority_contract = next(c for c in session.contracts if c.name == "A12: priority capacity observation")
+check_counterexample(
+    "drain retry violates a previously valid priority reservation",
+    [*session.constraints, priority_contract.assumption(session.state)],
+    Not(priority_contract.safety_constraint(session.state)),
+    unsat,
+)
 check_counterexample(
     "retry exceeds the shared retry and hedge budget",
     session.constraints,
     session.state["retry_permitted"] + session.state["hedge_permitted"] > session.state["retry_budget"],
+    unsat,
+)
+check_counterexample(
+    "running drain work receives no stop request after grace",
+    [*session.constraints, draining, expired, running],
+    Not(force),
     unsat,
 )
 check_counterexample(

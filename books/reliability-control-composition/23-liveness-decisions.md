@@ -12,7 +12,7 @@ Liveness失敗はデッドロックやプロセス停止に限定し、短いタ
 
 ### 残る課題と採用条件
 
-Livenessはプロセス進行だけを対象にし、サービスA・サービスBの依存遅延はCBまたはReadinessへ渡します。Restart後のCold Cacheと最小Replica数を容量計画へ含め、サービスCの任意参照は再起動理由にしません。
+Livenessはプロセス進行だけを対象にし、サービスAとサービスBの依存遅延はCBまたはReadinessへ渡します。Restart後のCold Cacheと最小Replica数を容量計画へ含め、サービスCの任意参照は再起動理由にしません。
 
 | 条件 | 制約と実務上の対処 |
 | --- | --- |

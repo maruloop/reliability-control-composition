@@ -20,7 +20,7 @@ L18-1は作成済みデータを不存在と誤表示すること、L18-2は不�
 
 | ガイドワード | 危険文脈を含むUCA | 対応H／LS |
 |---|---|---|
-| 提供しない | 存在しないKeyを毎回Cへ送りstormを起こす | H18-2／LS18-1 |
+| 提供しない | 存在しないKeyを毎回サービスCへ送りstormを起こす | H18-2／LS18-1 |
 | 提供する | 作成済みKeyに古い404を返す | H18-1／LS18-2、LS18-6 |
 | 早すぎる・遅すぎる・順序違い | 404確定前、または作成イベント処理前に保存する | H18-1／LS18-6 |
 | 早く止めすぎる・長く適用しすぎる | TTL超過後もnegative hitを返す | H18-1／LS18-2 |
@@ -264,6 +264,12 @@ check_counterexample(
 check_counterexample(
     "observed invalidation still permits a negative hit",
     [*session.constraints, invalidated],
+    hit,
+    unsat,
+)
+check_counterexample(
+    "expired negative entry is reused under accurate timestamps",
+    [*session.constraints, contract.assumption(session.state), now > stored_at + negative_ttl],
     hit,
     unsat,
 )

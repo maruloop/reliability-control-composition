@@ -102,7 +102,7 @@ A1は結果が正しく届くことについての前提で、結果がいつ届
 次のコードは `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 1` で実行できます。SATは条件を満たす割当てがあること、UNSATは指定したモデルと条件の範囲で割当てがないことを意味します。CBの状態と契約は `session` に登録し、後の章で同じ契約を現在の合成状態に対して再検査します。
 
 ```python
-from z3 import And, Bool, If, Implies, Int, Not, sat, unsat
+from z3 import And, Bool, Concat, Const, Empty, Function, If, Implies, Int, IntSort, Not, SeqSort, Unit, sat, unsat
 
 from verification.z3_model import (
     ControllerContract,
@@ -246,6 +246,32 @@ check_invariant_step(
     next_occupancy < workers,
 )
 
+event_sequence = SeqSort(IntSort())
+fold_tail = Const("c1_fold_tail", event_sequence)
+fold_suffix = Const("c1_fold_suffix", event_sequence)
+fold_state, fold_event = Int("c1_fold_state"), Int("c1_fold_event")
+fold_run = Function("c1_fold_run", event_sequence, IntSort(), IntSort())
+fold_step = Function("c1_fold_step", IntSort(), IntSort(), IntSort())
+empty_events = Empty(event_sequence)
+next_fold_state = fold_step(fold_state, fold_event)
+check_invariant_base(
+    "transition-sequence concatenation base",
+    [fold_run(empty_events, fold_state) == fold_state],
+    fold_run(Concat(empty_events, fold_suffix), fold_state) ==
+        fold_run(fold_suffix, fold_run(empty_events, fold_state)),
+)
+check_invariant_step(
+    "transition-sequence concatenation inductive step",
+    [fold_run(Concat(Unit(fold_event), fold_tail, fold_suffix), fold_state) ==
+         fold_run(Concat(fold_tail, fold_suffix), next_fold_state),
+     fold_run(Concat(Unit(fold_event), fold_tail), fold_state) ==
+         fold_run(fold_tail, next_fold_state)],
+    fold_run(Concat(fold_tail, fold_suffix), next_fold_state) ==
+        fold_run(fold_suffix, fold_run(fold_tail, next_fold_state)),
+    fold_run(Concat(Unit(fold_event), fold_tail, fold_suffix), fold_state) ==
+        fold_run(fold_suffix, fold_run(Concat(Unit(fold_event), fold_tail), fold_state)),
+)
+
 cb_probe_limit = Int("c1_cb_probe_limit")
 cb_probe_inflight = Int("c1_cb_probe_inflight")
 cb_probe_requested = Bool("c1_cb_probe_requested")
@@ -339,6 +365,12 @@ session = session.extend(
                       s["cb_probe_pending"] <= s["cb_probe_limit"]),
     )
 )
+check_counterexample(
+    "CB trips despite zero failures",
+    [*session.constraints, failures == 0],
+    trip,
+    unsat,
+)
 session.check_contracts(
     {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat},
     {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat},
@@ -351,6 +383,7 @@ session.check_contracts(
 | 最初の完了前に共有枠が埋まるか | SAT。空の枠への送信と後続要求の到着を一回の判断で表した反例です。 |
 | LS1-2〜LS1-6の条件下で危険な状態になり得るか | それぞれSAT。古い完了結果、部分復旧、試行の開始条件・数、遮断の決定と適用の間を、それぞれ別の簡略モデルで表しています。 |
 | 完了後、遮断なしで空き枠が再び埋まるか | SAT。新たな需要が空き枠以上ある条件です。 |
+| 遷移列を途中で分けて実行しても結果は一致するか | 状態更新を左から順に適用する定義の下で、空列の基底と任意の先頭イベントの帰納ステップはいずれもUNSATです。 |
 | サービスAのCBが開くとサービスBも変わるか | サービスB自身の障害Feedbackがなければ、サービスAの状態変更だけでサービスBのCBは変わりません。 |
 | 最初のProbeと共有Probe枠はどうなるか | 待機時間後、先行成功がなくても空き枠があれば開始でき、原子的な受付後の未完了Probe数が上限を超えるケースはUNSATです。 |
 | OPENを適用すると通常送信を止められるか | UNSAT。遮断を送信処理へ即時に適用し、既存の処理は維持するモデルです。 |

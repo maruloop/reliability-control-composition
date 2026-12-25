@@ -3,7 +3,7 @@ title: "23-2 合成・分析・検証 — Restartを復旧に使う条件"
 ---
 
 :::message
-Liveness、Readiness、CBを別の制御器としてSTPAで分析します。Leanでは、プロセス停止だけをLiveness失敗とする判定を確認します。設計判断は[23-3 設計判断](./23-liveness-decisions)へ進んでください。
+Liveness、Readiness、CBを別の制御器としてSTPAで分析します。Z3Pyで進捗の観測、Restart中の候補除外、再起動による容量低下を検証します。分析・検証の手順は専門的な内容です。設計判断は[23-3 設計判断](./23-liveness-decisions)へ進んでください。
 :::
 
 ## 1. 目的、Loss、Hazard
@@ -50,42 +50,165 @@ Liveness Probeはプロセスの進行を観測し、Restartを命じる。Readi
 LS23-1　共有DB遅延をLiveness失敗と判定して再起動し、Cache missが増えてDB遅延が続く。［CA23-1提供する／依存遅延と進行停止の観測混同 → H23-1 → L23-1］
 LS23-2　再起動中のReady数低下をAutoscalerが負荷増加と解釈し、Cold Cache Replicaを追加する。［CA23-2提供しない／Restart状態のFeedback欠落 → H23-2 → L23-1］
 
-## 4. Leanで確認した範囲
+## 4. RestartをReadinessと容量に合成する
 
-```lean
-namespace Liveness
+第22章までの新ReplicaにLiveness Controllerを追加します。プロセスの実際の進捗とProbeが観測した進捗を分け、共有依存先の現在状態も別に置きます。A23はProbeの進捗観測が正確であることです。G23は観測上の進行停止からRestartを要求し、容量条件を満たして実行する場合に、そのReplicaのReadinessを下げることです。SC23は実際に進行しているプロセスをRestartせず、Restart中のReplicaへ新規のCold Cache負荷を送らないことです。
 
-def dependencyAwareRestart (processProgress dependencyUp : Bool) : Bool :=
-  !(processProgress && dependencyUp)
+一台をRestartすると、その台がReadyだった場合は第20章の利用可能容量から一台分を引く単純なモデルにします。Restartの前に需要に対する残容量を確認し、足りなければ実行を延期します。延期はデッドロックの解消を保証しません。すでに進行不能なReplicaが実際に処理できないことや、他のReplicaの故障はこの容量計算には含めません。
 
-def restart (processProgress : Bool) : Bool := !processProgress
+次のコードは `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 23` で第1章から累積して実行します。
 
-theorem dependencyOutageCanRestartAll (processProgress : Bool) :
-    dependencyAwareRestart processProgress false = true := by
-  simp [dependencyAwareRestart]
+```python
+from z3 import And, Bool, If, Implies, Int, Not, Or, sat, unsat
 
-theorem restartFollowsLocalProgress (processProgress : Bool) :
-    restart processProgress = true ↔ processProgress = false := by
-  simp [restart]
+from verification.z3_model import ControllerContract, check_counterexample
 
-end Liveness
+previous = session.state
+actual_progress, observed_progress = Bool("c23_actual_progress"), Bool("c23_observed_progress")
+dependency_available = Bool("c23_dependency_available")
+removed_capacity = If(previous["readiness_ready"], previous["scale_per_replica"], 0)
+remaining_capacity = previous["scale_post_capacity"] - removed_capacity
+
+
+def connect(request, restart, exclude):
+    ready = And(previous["readiness_ready"], Not(restart)) if exclude else previous["readiness_ready"]
+    new_db = If(ready, previous["scale_new_db"], 0)
+    returned = previous["scale_new_db"] - new_db
+    return {
+        "liveness_actual_progress": actual_progress,
+        "liveness_observed_progress": observed_progress,
+        "liveness_restart_requested": request, "liveness_restart": restart,
+        "liveness_remaining_capacity": remaining_capacity,
+        "readiness_ready": ready, "readiness_new_db": new_db,
+        "slowstart_plan": If(ready, previous["slowstart_plan"], 0),
+        "slowstart_actual": new_db, "scale_new_db": new_db,
+        "scale_post_capacity": If(restart, remaining_capacity, previous["scale_post_capacity"]),
+        "scale_current_flow": previous["scale_current_flow"] - returned,
+        "scale_other_held": previous["scale_other_held"] + returned,
+        "sent": previous["sent"] - returned,
+        "limiter_admitted": previous["limiter_admitted"] - returned,
+        "limiter_total_arrivals": previous["limiter_total_arrivals"] - returned,
+    }
+
+
+naive_request = Or(Not(observed_progress), Not(dependency_available))
+naive = session.extend(
+    "chapter 23: dependency-triggered immediate restart",
+    [],
+    connect(naive_request, naive_request, False),
+).add_contract(
+    ControllerContract(
+        "A23: liveness progress observation",
+        lambda s: s["liveness_actual_progress"] == s["liveness_observed_progress"],
+        lambda s: And(
+            s["liveness_restart_requested"] == Not(s["liveness_observed_progress"]),
+            Implies(s["liveness_restart"],
+                    And(s["liveness_restart_requested"],
+                        s["scale_observed_demand"] <= s["liveness_remaining_capacity"],
+                        Not(s["readiness_ready"])))),
+        lambda s: Implies(s["liveness_restart"],
+                          And(Not(s["liveness_actual_progress"]), Not(s["readiness_ready"]),
+                              s["slowstart_actual"] == 0)),
+    )
+)
+assumptions_sat = {
+    "A2: admission budget", "A4: health evidence", "A5: registration and readiness feedback",
+    "A6: retry replay safety", "A7: throttle feedback", "A8: cancellation confirmation",
+    "A9: deadline observation and estimate", "A11: hedge failure-domain observation",
+    "A12: priority capacity observation", "A13: response result observation",
+    "A14: fallback metadata and failure observation", "A15: cache metadata observation",
+    "A16: layered origin observation", "A17: stale metadata and failure observation",
+    "A18: negative result and invalidation observation", "A19: coalescing registry and waiter observation",
+    "A20a: CPU demand proxy", "A20b: upstream demand observation", "A21: readiness observation",
+    "A22: slow-start traffic and capacity observation", "A23: liveness progress observation",
+}
+safety_sat = assumptions_sat - {"A6: retry replay safety", "A22: slow-start traffic and capacity observation"}
+
+
+def check_all(composition, unsafe):
+    names = [contract.name for contract in composition.contracts]
+    g_sat = {"A4: health evidence"}
+    if unsafe:
+        g_sat.add("A23: liveness progress observation")
+    composition.check_contracts(
+        {name: sat if name in assumptions_sat else unsat for name in names},
+        {name: sat if name in g_sat else unsat for name in names},
+        {name: sat if name in safety_sat else unsat for name in names},
+    )
+
+
+check_all(naive, True)
+contract = naive.contracts[-1]
+upstream = next(c for c in naive.contracts if c.name == "A20b: upstream demand observation")
+check_counterexample(
+    "LS23-1: dependency outage restarts a progressing process",
+    [*naive.constraints, contract.assumption(naive.state), actual_progress, Not(dependency_available)],
+    naive.state["liveness_restart"],
+    sat,
+)
+check_counterexample(
+    "a justified immediate restart loses capacity despite accurate demand",
+    [*naive.constraints, contract.assumption(naive.state), upstream.assumption(naive.state),
+     Not(actual_progress), previous["readiness_ready"],
+     previous["scale_post_capacity"] >= previous["scale_demand"]],
+    naive.state["scale_post_capacity"] < previous["scale_demand"],
+    sat,
+    [previous["scale_demand"], previous["scale_post_capacity"], removed_capacity, remaining_capacity],
+)
+
+request = Not(observed_progress)
+restart = And(request, previous["scale_observed_demand"] <= remaining_capacity)
+session = naive.extend(
+    "chapter 23: local progress and capacity-aware restart",
+    [],
+    connect(request, restart, True),
+)
+check_all(session, False)
+contract = session.contracts[-1]
+check_counterexample(
+    "restart violates local progress or readiness under accurate probe",
+    [*session.constraints, contract.assumption(session.state)],
+    Not(contract.safety_constraint(session.state)),
+    unsat,
+)
+check_counterexample(
+    "restart loses required capacity under accurate upstream demand",
+    [*session.constraints, upstream.assumption(session.state)],
+    session.state["scale_post_capacity"] < session.state["scale_demand"],
+    unsat,
+)
+check_counterexample(
+    "a stalled replica has its restart deferred for capacity",
+    [*session.constraints, contract.assumption(session.state),
+     upstream.assumption(session.state), Not(actual_progress)],
+    Not(restart),
+    sat,
+)
+
+elapsed_steps, recovery_work, recovery_bound = Int("c23_elapsed_steps"), Int("c23_recovery_work"), Int("c23_recovery_bound")
+recovery_conditions = [*session.constraints, restart, elapsed_steps >= 0,
+                       recovery_work >= 0, recovery_bound > 0]
+check_counterexample(
+    "restart may remain unfinished without runtime progress",
+    [*recovery_conditions, elapsed_steps >= recovery_bound],
+    recovery_work < recovery_bound,
+    sat,
+    [elapsed_steps, recovery_work, recovery_bound],
+)
+check_counterexample(
+    "recovery exceeds its bound when every scheduled step advances",
+    [*recovery_conditions, elapsed_steps >= recovery_bound, recovery_work >= elapsed_steps],
+    recovery_work < recovery_bound,
+    unsat,
+)
 ```
 
-同じ依存先の状態を全Replicaが再起動の判断に使うと、依存先の障害が全Replicaの再起動につながります。プロセスの進捗を個別に観測する方針では、再起動はそのプロセスの進捗に基づいて決まります。実際のProbeのタイムアウトや再起動回数、Cache再構築は含めていない。
+| 問い | 結果と条件 |
+| --- | --- |
+| 依存先障害をLivenessに含めるとどうなるか | SAT。Probeが正確でも、進行中のプロセスをRestartできます。 |
+| 正しい停止検知なら即Restartしてよいか | SATの反例があります。需要の観測が正確でも、一台分を失うと以前の容量制約を破る場合です。 |
+| 進捗と残容量を確認したRestartは安全か | A23の下で、進行中プロセスのRestartとRestart中の新規負荷はUNSATです。A20bの下で、Restartによる需要超過もUNSATです。 |
+| 容量が足りないときはどうなるか | Restartが延期される例はSAT。停止したプロセスの回復には、別の容量確保が必要です。 |
+| Restart後に必ず回復するか | 進行の前提がなければ、期限を過ぎても未完了の例がSATです。各予定ステップで作業が一単位以上進み、境界回数に達する前提では、未完了はUNSATです。 |
 
-## 前章までの制御を含めたLean検証
-
-プロセスが進捗していても、共有依存先の状態をLivenessに含めると不要な再起動が起きます。進捗を原因にする判断に変え、再起動中はそのReplicaを候補から外すことを検査します。
-
-:::details Leanで命題を確認する
-
-```lean
-import Reliability
-
-#check Reliability.ReplicaLifecycle.deepLivenessCanRestartAProgressingProcess
-#check Reliability.ReplicaLifecycle.excludesRestartingReplica
-```
-
-`verification` で `lake build` を実行すると、前章から引き継いだ性質と合わせて検査できます。
-
-:::
+時刻ごとのProbe配送、実際のプロセス生成、進行不能中の処理能力、Cache復元、全Replicaの同時Restartはモデル化していません。最後の結果は指定した進捗条件の下の有界な性質であり、無条件の進行性ではありません。

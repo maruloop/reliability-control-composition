@@ -23,7 +23,7 @@ Before authoring, re-read Zenn's [HTML embed announcement](https://info.zenn.dev
 ## Authoring rules
 
 1. Put the complete `<style>` and markup in one fenced `html-embed` block. Do not add a separate CDN, slide host, custom JavaScript, or image file.
-2. Use one radio group per deck. Give each deck's radios and IDs unique names. Set the first slide to `checked` so the initial state is useful.
+2. Use one radio group per deck. Give each deck's radios and IDs unique names. Set the first slide to `checked` so the initial state is useful. For the `~ .pages` selectors below, each input and `.pages` must share the same parent.
 3. Keep radio inputs and their labels visible and usable by keyboard. Provide clear Previous/Next labels, a slide count, and direct slide selection. Do not use `display: none` for the controls.
 4. Keep every slide within the 500 px height limit and each block below 50 KB. Prefer simple HTML boxes, text, and CSS over SVG or elaborate animation.
 5. Give static diagrams English headings, node names, arrow labels, legends, and notes, following this repository's `AGENTS.md`. Use `Service A`, `Service B`, `Service C`, `Closed Circuit`, and `Open Circuit` where applicable.
@@ -54,5 +54,5 @@ Before authoring, re-read Zenn's [HTML embed announcement](https://info.zenn.dev
 
 1. Use the repository's current Zenn preview command, including the chapter being changed. Confirm the fenced block renders as an embed rather than a code sample.
 2. Click Previous/Next and direct selectors; check keyboard operation and the first-slide default.
-3. Check mobile-width layout, light and dark themes, block height, and byte size. Record any behavior that cannot be checked in local preview as unverified; a local preview does not prove the hosted Zenn sanitizer behaves identically.
+3. Check mobile-width layout, light and dark themes, block height, and byte size. A check that the iframe exists does not prove a page is visible: verify each selected state after sanitization. Record any behavior that cannot be checked in local preview as unverified; a local preview does not prove the hosted Zenn sanitizer behaves identically.
 4. Re-check that the prose and existing STPA analysis agree with the states and arrows shown. Do not add an external image just to patch a rendering limitation.

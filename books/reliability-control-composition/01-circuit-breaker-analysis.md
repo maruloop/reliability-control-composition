@@ -41,6 +41,7 @@ BFFの集約APIにはサービスAとサービスBの情報が必要です。BFF
 .cb-deck .select{display:flex;align-items:center;gap:.35rem;flex-wrap:wrap}
 .cb-deck .select label,.cb-deck .step label{cursor:pointer;border:1px solid #64748b;border-radius:.4rem;padding:.3rem .65rem}
 .cb-deck input:checked+label{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
+.cb-deck .pages{flex-basis:100%;min-width:0}
 .cb-deck .page{display:none;min-height:185px;padding:.8rem 0}
 #cb-delay-1:checked~.pages .s1,#cb-delay-2:checked~.pages .s2,#cb-delay-3:checked~.pages .s3{display:block}
 .cb-deck .flow{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;align-items:center;gap:.7rem}
@@ -60,28 +61,28 @@ html[data-theme="dark"] .cb-deck .node{background:#1f2937;border-color:#94a3b8}
     <input id="cb-delay-1" name="cb-delay-slides" type="radio" checked><label for="cb-delay-1">1. Request</label>
     <input id="cb-delay-2" name="cb-delay-slides" type="radio"><label for="cb-delay-2">2. Waiting</label>
     <input id="cb-delay-3" name="cb-delay-slides" type="radio"><label for="cb-delay-3">3. Result</label>
-  </div>
-  <div class="pages">
-    <section class="page s1">
-      <p class="state">Closed Circuit</p>
-      <div class="flow"><div class="node">BFF Circuit Breaker</div><div class="arrow">Allow →</div><div class="node">Shared Thread Pool</div><div class="arrow">Call →</div><div class="node">Service A</div></div>
-      <p class="note">The CB allows a normal call, which occupies a shared pool slot while it runs.</p>
-      <div class="step"><span>1 / 3</span><label for="cb-delay-2">Next →</label></div>
-    </section>
-    <section class="page s2">
-      <p class="state">Closed Circuit</p>
-      <div class="flow"><div class="node">BFF Circuit Breaker<br>No completed result yet</div><div class="arrow">Waiting Call →</div><div class="node">Shared Thread Pool<br>Occupied slot</div><div class="arrow">Slow response →</div><div class="node">Service A</div></div>
-      <div class="feedback">Completion result: not received</div>
-      <p class="note">Without completed-call feedback, the CB can keep allowing calls as the pool fills.</p>
-      <div class="step"><label for="cb-delay-1">← Previous</label><span>2 / 3</span><label for="cb-delay-3">Next →</label></div>
-    </section>
-    <section class="page s3">
-      <p class="state">Open Circuit</p>
-      <div class="flow"><div class="node">BFF Circuit Breaker</div><div class="arrow">← HTTP 5xx Feedback</div><div class="node">Shared Thread Pool</div><div class="arrow">← Completed</div><div class="node">Service A Call</div></div>
-      <div class="feedback">New normal call → Blocked</div>
-      <p class="note">After the failure completes, the CB can open; later requests may already be waiting for shared pool capacity.</p>
-      <div class="step"><label for="cb-delay-2">← Previous</label><span>3 / 3</span></div>
-    </section>
+    <div class="pages">
+      <section class="page s1">
+        <p class="state">Closed Circuit</p>
+        <div class="flow"><div class="node">BFF Circuit Breaker</div><div class="arrow">Allow →</div><div class="node">Shared Thread Pool</div><div class="arrow">Call →</div><div class="node">Service A</div></div>
+        <p class="note">The CB allows a normal call, which occupies a shared pool slot while it runs.</p>
+        <div class="step"><span>1 / 3</span><label for="cb-delay-2">Next →</label></div>
+      </section>
+      <section class="page s2">
+        <p class="state">Closed Circuit</p>
+        <div class="flow"><div class="node">BFF Circuit Breaker<br>No completed result yet</div><div class="arrow">Waiting Call →</div><div class="node">Shared Thread Pool<br>Occupied slot</div><div class="arrow">← Slow response</div><div class="node">Service A</div></div>
+        <div class="feedback">Completion result: not received</div>
+        <p class="note">Without completed-call feedback, the CB can keep allowing calls as the pool fills.</p>
+        <div class="step"><label for="cb-delay-1">← Previous</label><span>2 / 3</span><label for="cb-delay-3">Next →</label></div>
+      </section>
+      <section class="page s3">
+        <p class="state">Open Circuit</p>
+        <div class="flow"><div class="node">BFF Circuit Breaker</div><div class="arrow">← HTTP 5xx Feedback</div><div class="node">Shared Thread Pool</div><div class="arrow">← Completed</div><div class="node">Service A Call</div></div>
+        <div class="feedback">New normal call → Blocked</div>
+        <p class="note">After the failure completes, the CB can open; later requests may already be waiting for shared pool capacity.</p>
+        <div class="step"><label for="cb-delay-2">← Previous</label><span>3 / 3</span></div>
+      </section>
+    </div>
   </div>
 </div>
 ```

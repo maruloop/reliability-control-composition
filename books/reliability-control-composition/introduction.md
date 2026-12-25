@@ -60,6 +60,7 @@ title: "はじめに"
 .stpa-deck .select{display:flex;align-items:center;gap:.35rem;flex-wrap:wrap}
 .stpa-deck .select label,.stpa-deck .step label{cursor:pointer;border:1px solid #64748b;border-radius:.4rem;padding:.3rem .65rem}
 .stpa-deck input:checked+label{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
+.stpa-deck .pages{flex-basis:100%;min-width:0}
 .stpa-deck .page{display:none;min-height:175px;padding:.8rem 0}
 #stpa-intro-1:checked~.pages .s1,#stpa-intro-2:checked~.pages .s2,#stpa-intro-3:checked~.pages .s3{display:block}
 .stpa-deck .flow{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:.7rem}
@@ -78,25 +79,25 @@ html[data-theme="dark"] .stpa-deck .node{background:#1f2937;border-color:#94a3b8
     <input id="stpa-intro-1" name="stpa-intro-slides" type="radio" checked><label for="stpa-intro-1">1. Action</label>
     <input id="stpa-intro-2" name="stpa-intro-slides" type="radio"><label for="stpa-intro-2">2. Feedback</label>
     <input id="stpa-intro-3" name="stpa-intro-slides" type="radio"><label for="stpa-intro-3">3. Update</label>
-  </div>
-  <div class="pages">
-    <section class="page s1">
-      <div class="flow"><div class="node">Controller<br>Process Model</div><div class="arrow">Control Action →</div><div class="node">Controlled Process</div></div>
-      <p class="note">The control action is applied to the controlled process.</p>
-      <div class="step"><span>1 / 3</span><label for="stpa-intro-2">Next →</label></div>
-    </section>
-    <section class="page s2">
-      <div class="flow"><div class="node">Controller<br>Process Model</div><div class="arrow">Control Action →</div><div class="node">Controlled Process</div></div>
-      <div class="feedback">← Feedback: observed result</div>
-      <p class="note">Feedback returns information about the controlled process.</p>
-      <div class="step"><label for="stpa-intro-1">← Previous</label><span>2 / 3</span><label for="stpa-intro-3">Next →</label></div>
-    </section>
-    <section class="page s3">
-      <div class="flow"><div class="node">Controller<br>Updated Process Model</div><div class="arrow">Next Control Action →</div><div class="node">Controlled Process</div></div>
-      <div class="feedback">← Feedback updates the Process Model</div>
-      <p class="note">The controller's model can differ from the process's actual state.</p>
-      <div class="step"><label for="stpa-intro-2">← Previous</label><span>3 / 3</span></div>
-    </section>
+    <div class="pages">
+      <section class="page s1">
+        <div class="flow"><div class="node">Controller<br>Process Model</div><div class="arrow">Control Action →</div><div class="node">Controlled Process</div></div>
+        <p class="note">The control action is applied to the controlled process.</p>
+        <div class="step"><span>1 / 3</span><label for="stpa-intro-2">Next →</label></div>
+      </section>
+      <section class="page s2">
+        <div class="flow"><div class="node">Controller<br>Process Model</div><div class="arrow">Control Action →</div><div class="node">Controlled Process</div></div>
+        <div class="feedback">← Feedback: observed result</div>
+        <p class="note">Feedback returns information about the controlled process.</p>
+        <div class="step"><label for="stpa-intro-1">← Previous</label><span>2 / 3</span><label for="stpa-intro-3">Next →</label></div>
+      </section>
+      <section class="page s3">
+        <div class="flow"><div class="node">Controller<br>Updated Process Model</div><div class="arrow">Next Control Action →</div><div class="node">Controlled Process</div></div>
+        <div class="feedback">← Feedback updates the Process Model</div>
+        <p class="note">The controller's model can differ from the process's actual state.</p>
+        <div class="step"><label for="stpa-intro-2">← Previous</label><span>3 / 3</span></div>
+      </section>
+    </div>
   </div>
 </div>
 ```

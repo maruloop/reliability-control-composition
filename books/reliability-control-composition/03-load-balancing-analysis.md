@@ -44,6 +44,7 @@ flowchart LR
     RL2 -->|Local HTTP 503 and Replica ID| LB
     RL1 -->|HTTP 503 result| CB
     RL2 -->|HTTP 503 result| CB
+    Work -->|Completed HTTP status| CB
 ```
 
 | 制御器 | 制御対象とアクション | フィードバック | プロセスモデル |

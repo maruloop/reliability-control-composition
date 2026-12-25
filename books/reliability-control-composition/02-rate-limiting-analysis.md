@@ -43,7 +43,7 @@ flowchart LR
         Count -->|Remaining budget| RL
     end
     CB -->|Allow or block Service A call| RL
-    RL -->|HTTP 503 and rejection reason| CB
+    RL -->|HTTP 503| CB
     Work -->|Completed HTTP status| CB
 ```
 

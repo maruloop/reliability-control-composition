@@ -71,15 +71,12 @@ def check_guarantee(
     symbols: Iterable[ExprRef] = (),
 ) -> ModelRef | None:
     contract_conditions = (*tuple(model_constraints), assumption)
-    active = expect_result(
+    expect_result(
         f"{name} contract conditions are satisfiable",
         contract_conditions,
-        None,
+        sat,
         show_model=False,
     )
-    if active is None:
-        print(f"{name}: NOT APPLICABLE (the assumption is false in every modeled state)")
-        return None
     return expect_result(
         name,
         (*contract_conditions, Not(guarantee)),

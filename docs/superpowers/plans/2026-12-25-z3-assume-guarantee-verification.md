@@ -6,7 +6,7 @@
 
 **Architecture:** Keep each chapter's executable Z3Py verification stage in its `*-analysis.md` page. The runner passes a shared immutable `Composition` through the chapter code blocks in order. Each block adds the new controller behavior, shares Z3 symbols at connected interfaces, checks every registered prior contract, then carries the adopted mitigation into the next chapter. `--chapter NN` executes the prerequisite pages through NN; no chapter is modeled in isolation.
 
-**Tech Stack:** Python `>=3.11` (uv selected CPython 3.14.11 in this workspace), Z3Py (`z3-solver`), `uv`, Zenn Markdown, Git worktrees.
+**Tech Stack:** Python `>=3.11` (mise-managed CPython 3.13.11 in this workspace), Z3Py (`z3-solver`), mise-managed `uv`, Zenn Markdown, Git worktrees.
 
 **Spec:** [docs/superpowers/specs/2026-12-25-z3-assume-guarantee-verification-design.md](../specs/2026-12-25-z3-assume-guarantee-verification-design.md)
 

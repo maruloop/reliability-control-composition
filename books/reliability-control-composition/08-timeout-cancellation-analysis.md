@@ -27,7 +27,7 @@ L8-1はサービスAとサービスBの情報を期限内に得られないこ�
 
 ## Loss Scenario
 
-LS8-1ではBFFが100 msでTimeoutし、Cancellation requestがサービスAのworkerへ届かない。BFFはスロットを解放してRetryを送り、旧処理と新処理が同じKeyを更新する。LS8-2ではrequestは届くがapplicationがキャンセルフラグを確認せず、confirmationが返らない。LS8-3ではTimeoutを5xxとしてCBへ渡し、健全なサービスAを遮断する。LS8-4ではRetryが先行処理のconfirmationを待たず、サービスAのin-flight上限を超える。
+LS8-1ではBFFが100 msでTimeoutし、Cancellation requestがサービスAのworkerへ届かない。BFFはスロットを解放してRetryを送り、旧処理と新処理が同じKeyを更新する。LS8-2ではrequestは届くがapplicationがキャンセルフラグを確認せず、confirmationが返らない。LS8-3ではTimeoutを5xxとしてCBへ渡し、健全なサービスAを遮断する。LS8-4ではRetryが先行処理のconfirmationを待たず、サービスAのin-flight上限を超える。LS8-5では同じ試行のconfirmationが届いた後もRetry ControllerのProcess Modelが未確認のまま更新されず、期限と予算に余裕があっても再試行の機会を失う。［H8-3 → L8-1］
 
 SC8-4の進行保証には空き枠や処理時間の条件が必要で、以下のモデルでは検証しません。
 

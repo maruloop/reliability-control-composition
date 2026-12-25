@@ -83,6 +83,14 @@ def connect(request, restart, exclude):
         "slowstart_plan": If(ready, previous["slowstart_plan"], 0),
         "slowstart_actual": new_db, "scale_new_db": new_db,
         "scale_post_capacity": If(restart, remaining_capacity, previous["scale_post_capacity"]),
+        "priority_critical_admitted": previous["priority_critical_admitted"] -
+            If(previous["scale_new_critical"], returned, 0),
+        "priority_normal_admitted": previous["priority_normal_admitted"] -
+            If(previous["scale_new_critical"], 0, returned),
+        "priority_critical_offered": previous["priority_critical_offered"] -
+            If(previous["scale_new_critical"], returned, 0),
+        "priority_normal_offered": previous["priority_normal_offered"] -
+            If(previous["scale_new_critical"], 0, returned),
         "scale_current_flow": previous["scale_current_flow"] - returned,
         "scale_other_held": previous["scale_other_held"] + returned,
         "sent": previous["sent"] - returned,

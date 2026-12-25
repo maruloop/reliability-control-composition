@@ -3,7 +3,7 @@ title: "13-2 合成・分析・検証 — 部分応答の意味を制御する"
 ---
 
 :::message
-この節ではSTPAでPartial Response Controllerと、前章までのDeadline・CBを合成します。Leanで「必須情報を欠いた応答は部分応答として安全ではない」という中心条件を確認します。分析を飛ばす場合は[13-3 設計判断](./13-partial-response-decisions)へ進んでください。
+この節ではSTPAでPartial Response Controllerと、前章までのDeadline・CBを合成します。Z3Pyで必須情報の欠損と任意情報の省略を検証します。分析・検証の手順は専門的な内容です。設計判断から読む場合は[13-3 設計判断](./13-partial-response-decisions)へ進んでください。
 :::
 
 ## 1. 損失、ハザード、安全制約
@@ -47,58 +47,193 @@ Partial Response Controllerは、サービスAとサービスB・Cの結果、�
 
 LS13-1ではサービスCの200 ms遅延を、BFFが必須依存先の失敗と同じ分類にする。CBが開き、サービスCへの再試行が止まるが、Partial Response Controllerは欠損理由を持たないため完全応答を返してしまう。LS13-2では、サービスCの応答を待つ実装が返却予約20 msを消費し、サービスBの結果がそろっていても期限を超える。LS13-3では、サービスCの空データを「成功」と記録し、下流キャッシュが空の完全応答を保存する。LS13-4では、任意フィールドの欠損をクライアントが再試行し続け、Rate LimiterとCBに新たな負荷を加える。
 
-## Leanで必須性を確認する
+## 5. 送信判断から部分応答までを合成する
 
-LS13-5ではCB OPENによる未送信をCの実障害と同じ理由にし、LS13-6では任意Cの空データを完全成功としてCacheへ保存します。どちらもH13-1/H13-2からL13-1/L13-2へ追跡できます。
+LS13-5ではCB OPENによる未送信をサービスCの実障害と同じ理由にし、LS13-6では任意のサービスCの欠損を完全な結果としてCacheへ保存します。
 
-このモデルは返却理由、期限、キャッシュを含まない。したがって「必須情報がある場合の分類」が保証範囲であり、キャッシュの無効化とクライアントの再試行は後段の検証課題として残る。
+第12章までの送信案がある場合に限り、サービスAの結果が到着し得るものとします。サービスBの結果は独立した入力です。サービスCには別のCBを置き、その遮断、返却予約と残り時間から送信・待機を決めます。第1章からのCBはサービスA向けであり、サービスCのCBとは別です。サービスCが間に合わなければ、Deadlineまで待ち続けずに欠損として扱います。
 
-```lean
-namespace PartialResponse
+A13は各結果の観測が実際の到着状態と一致することです。G13は観測上、サービスAとサービスBがそろった場合だけ成功とし、サービスCが欠けた成功に理由を付けることです。SC13は実際の必須情報がない成功や、実際にはサービスCが欠けている完全応答を返さないことです。観測を誤れば、ControllerがG13に従ってもSC13を破り得ます。
 
-inductive Field where | a | b | c
+次のコードは `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 13` で先行章を含めて実行します。
 
-def required : Field → Bool
-  | .a => true
-  | .b => true
-  | .c => false
+```python
+from z3 import And, Bool, If, Implies, Int, Not, Or, sat, unsat
 
-def SafePartial (present : Field → Bool) : Prop :=
-  ∀ field, required field = true → present field = true
+from verification.z3_model import ControllerContract, check_counterexample
 
-theorem missingRequiredBlocksPartial (present : Field → Bool) (field : Field)
-    (mandatory : required field = true) (absent : present field = false) :
-    ¬ SafePartial present := by
-  intro safe
-  have presentRequired := safe field mandatory
-  rw [absent] at presentRequired
-  cases presentRequired
+previous = session.state
+a_succeeds, b_succeeds = Bool("c13_a_succeeds"), Bool("c13_b_succeeds")
+c_succeeds, c_cb_open = Bool("c13_c_succeeds"), Bool("c13_c_cb_open")
+c_latency = Int("c13_c_latency")
+observed_a, observed_b, observed_c = Bool("c13_observed_a"), Bool("c13_observed_b"), Bool("c13_observed_c")
+remaining = previous["deadline_actual_remaining"]
+reserve = previous["deadline_reserve"]
+available = If(remaining > reserve, remaining - reserve, 0)
+c_attempted = And(Not(c_cb_open), available > 0)
+c_wait = If(c_attempted, If(c_latency < available, c_latency, available), 0)
+actual_a = And(previous["sent"] > 0, a_succeeds)
+actual_b = b_succeeds
+actual_c = And(c_attempted, c_latency <= available, c_succeeds)
+c_failure_counted = And(c_attempted, c_latency <= available, Not(observed_c))
+reason = If(observed_c, 0, If(c_cb_open, 1,
+            If(Or(Not(c_attempted), c_latency > available), 2, 3)))
 
-theorem optionalMayBeAbsent (present : Field → Bool)
-    (aPresent : present .a = true) (bPresent : present .b = true) :
-    SafePartial present := by
-  intro field mandatory
-  cases field
-  · exact aPresent
-  · exact bPresent
-  · cases mandatory
+naive_success = Or(observed_a, observed_b)
+naive = session.extend(
+    "chapter 13: success from one required result",
+    [c_latency >= 0],
+    {"response_actual_a": actual_a, "response_actual_b": actual_b,
+     "response_actual_c": actual_c, "response_observed_a": observed_a,
+     "response_observed_b": observed_b, "response_observed_c": observed_c,
+     "response_c_cb_open": c_cb_open, "response_c_attempted": c_attempted,
+     "response_c_failure_counted": c_failure_counted, "response_c_wait": c_wait,
+     "response_budget_fits": remaining >= reserve,
+     "response_success": naive_success, "response_error": Not(naive_success),
+     "response_complete": naive_success,
+     "response_degraded": False, "response_reason": 0},
+).add_contract(
+    ControllerContract(
+        "A13: response result observation",
+        lambda s: And(s["response_observed_a"] == s["response_actual_a"],
+                      s["response_observed_b"] == s["response_actual_b"],
+                      s["response_observed_c"] == s["response_actual_c"]),
+        lambda s: And(
+            Implies(Or(Not(s["response_observed_a"]), Not(s["response_observed_b"])),
+                    s["response_error"]),
+            Not(And(s["response_success"], s["response_error"])),
+            Implies(s["response_success"], s["response_budget_fits"]),
+            Implies(s["response_success"],
+                    And(s["response_observed_a"], s["response_observed_b"])),
+            Implies(s["response_complete"],
+                    And(s["response_success"], s["response_observed_c"])),
+            Implies(And(s["response_success"], Not(s["response_observed_c"])),
+                    And(s["response_degraded"], s["response_reason"] != 0))),
+        lambda s: And(
+            Implies(s["response_success"], s["response_budget_fits"]),
+            Implies(Or(Not(s["response_actual_a"]), Not(s["response_actual_b"])),
+                    s["response_error"]),
+            Implies(s["response_success"],
+                    And(s["response_actual_a"], s["response_actual_b"])),
+            Implies(s["response_complete"], s["response_actual_c"]),
+            Implies(And(s["response_success"], Not(s["response_actual_c"])),
+                    And(s["response_degraded"], s["response_reason"] != 0))),
+    )
+)
+naive.check_contracts(
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": sat,
+     "A6: retry replay safety": sat, "A7: throttle feedback": sat,
+     "A8: cancellation confirmation": sat, "A9: deadline observation and estimate": sat,
+     "A10: permit accounting": unsat, "A11: hedge failure-domain observation": sat,
+     "A12: priority capacity observation": sat, "A13: response result observation": sat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": unsat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": unsat,
+     "A6: retry replay safety": unsat, "A7: throttle feedback": unsat,
+     "A8: cancellation confirmation": unsat, "A9: deadline observation and estimate": unsat,
+     "A10: permit accounting": unsat, "A11: hedge failure-domain observation": unsat,
+     "A12: priority capacity observation": unsat, "A13: response result observation": sat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": sat,
+     "A6: retry replay safety": unsat, "A7: throttle feedback": sat,
+     "A8: cancellation confirmation": sat, "A9: deadline observation and estimate": sat,
+     "A10: permit accounting": unsat, "A11: hedge failure-domain observation": sat,
+     "A12: priority capacity observation": sat, "A13: response result observation": sat},
+)
+contract = naive.contracts[-1]
+check_counterexample(
+    "LS13-1: success with missing required data under accurate observation",
+    [*naive.constraints, contract.assumption(naive.state)],
+    And(naive_success, Or(Not(actual_a), Not(actual_b))),
+    sat,
+    [observed_a, observed_b, actual_a, actual_b, naive_success],
+)
 
-end PartialResponse
+success = And(observed_a, observed_b, remaining >= reserve)
+complete = And(success, observed_c)
+degraded = And(success, Not(observed_c))
+session = naive.extend(
+    "chapter 13: required results and partial response",
+    [],
+    {"response_success": success, "response_error": Not(success),
+     "response_complete": complete,
+     "response_degraded": degraded, "response_reason": If(degraded, reason, 0)},
+)
+session.check_contracts(
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": sat,
+     "A6: retry replay safety": sat, "A7: throttle feedback": sat,
+     "A8: cancellation confirmation": sat, "A9: deadline observation and estimate": sat,
+     "A10: permit accounting": unsat, "A11: hedge failure-domain observation": sat,
+     "A12: priority capacity observation": sat, "A13: response result observation": sat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": unsat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": unsat,
+     "A6: retry replay safety": unsat, "A7: throttle feedback": unsat,
+     "A8: cancellation confirmation": unsat, "A9: deadline observation and estimate": unsat,
+     "A10: permit accounting": unsat, "A11: hedge failure-domain observation": unsat,
+     "A12: priority capacity observation": unsat, "A13: response result observation": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": sat,
+     "A6: retry replay safety": unsat, "A7: throttle feedback": sat,
+     "A8: cancellation confirmation": sat, "A9: deadline observation and estimate": sat,
+     "A10: permit accounting": unsat, "A11: hedge failure-domain observation": sat,
+     "A12: priority capacity observation": sat, "A13: response result observation": sat},
+)
+contract = session.contracts[-1]
+check_counterexample(
+    "response safety violation with inaccurate observations",
+    session.constraints,
+    Not(contract.safety_constraint(session.state)),
+    sat,
+    [observed_a, observed_b, actual_a, actual_b, success],
+)
+check_counterexample(
+    "response safety violation under accurate observations",
+    [*session.constraints, contract.assumption(session.state)],
+    Not(contract.safety_constraint(session.state)),
+    unsat,
+)
+check_counterexample(
+    "optional C may be omitted with both required results present",
+    [*session.constraints, contract.assumption(session.state), c_cb_open],
+    And(success, degraded, actual_a, actual_b, Not(actual_c),
+        session.state["response_reason"] == 1),
+    sat,
+    [actual_a, actual_b, actual_c, c_cb_open, success, degraded],
+)
+check_counterexample(
+    "open C circuit sends a request or counts an unsent failure",
+    [*session.constraints, c_cb_open],
+    Or(c_attempted, c_failure_counted),
+    unsat,
+)
+check_counterexample(
+    "successful response lacks its return reservation",
+    [*session.constraints, remaining < reserve],
+    success,
+    unsat,
+)
+check_counterexample(
+    "optional wait consumes the return reservation",
+    [*session.constraints, remaining >= reserve],
+    c_wait + reserve > remaining,
+    unsat,
+)
 ```
 
-## 前章までの制御を含めたLean検証
+| 問い | 結果と条件 |
+| --- | --- |
+| 必須結果の片方だけで成功を返す制御は安全か | SAT。結果の観測が正確でも、もう片方が欠けた成功を返せます。 |
+| 二つの必須結果を確認すれば常に安全か | 不正確な観測ではSC13違反がSATです。A13の下では違反はUNSATです。 |
+| サービスCだけ欠けても成功できるか | SAT。サービスAとサービスBがそろい、サービスCがCBで遮断される例では、欠損理由付きの部分応答になります。 |
+| サービスCのCB OPENを送信済みの失敗として数えるか | UNSAT。サービスCへの未送信と実行後の失敗を区別します。 |
+| 任意のサービスCの待機が返却予約を消費するか | 成功応答に必要な返却予約が足りない場合の成功と、任意情報の待機による予約の消費はいずれもUNSATです。期限の計時や返却処理そのものは別の前提です。 |
+| 先行契約はどうなるか | 送信判断を変更しないため、第12章までのGuaranteeと未解決の前提を再検査して引き継ぎます。 |
 
-サービスCの結果が間に合わない場合にも、サービスAとサービスBがそろっている条件でだけ成功を返します。応答の種類と、必須情報の有無は別々の値です。この性質をキャッシュやFallbackを加えた集約結果にも適用します。
-
-:::details Leanで命題を確認する
-
-```lean
-import Reliability
-
-#check Reliability.ResponseControl.replyRequiresAB
-#check Reliability.System.replyKeepsRequiredServices
-```
-
-`verification` で `lake build` を実行すると、前章から引き継いだ性質と合わせて検査できます。
-
-:::
+このモデルの理由コードは、遮断、時間不足、実行後失敗を区別する抽象値です。結果の真正性やBFFとサービス間の通信、Cacheへの保存、クライアントの表示・Retryは検証していません。サービスBの送信経路は独立した成功入力として簡略化しています。

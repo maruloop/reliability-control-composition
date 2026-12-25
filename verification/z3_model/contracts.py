@@ -3,6 +3,43 @@ from collections.abc import Iterable
 from z3 import BoolRef, BoolVal, CheckSatResult, ExprRef, ModelRef, Not, Solver, sat, unknown, unsat
 
 
+def expect_solver_result(
+    name: str,
+    solver: Solver,
+    constraints: Iterable[BoolRef],
+    expected: CheckSatResult | None,
+    symbols: Iterable[ExprRef] = (),
+    show_model: bool = True,
+) -> ModelRef | None:
+    solver.push()
+    try:
+        solver.add(*tuple(constraints))
+        actual = solver.check()
+        print(f"{name}: {str(actual).upper()}")
+        if actual == unknown:
+            raise RuntimeError(f"{name}: Z3 returned unknown")
+        if expected is not None and actual != expected:
+            raise AssertionError(f"{name}: expected {expected}, got {actual}")
+        if actual != sat:
+            return None
+
+        model = solver.model()
+        if not show_model:
+            return model
+        symbol_list = tuple(symbols)
+        if symbol_list:
+            for index, symbol in enumerate(symbol_list, start=1):
+                label = str(symbol)
+                if len(label) > 100 or "\n" in label:
+                    label = f"expression[{index}]"
+                print(f"  {label} = {model.eval(symbol, model_completion=True)}")
+        else:
+            print(f"  witness = {model}")
+        return model
+    finally:
+        solver.pop()
+
+
 def expect_result(
     name: str,
     constraints: Iterable[BoolRef],
@@ -10,30 +47,7 @@ def expect_result(
     symbols: Iterable[ExprRef] = (),
     show_model: bool = True,
 ) -> ModelRef | None:
-    solver = Solver()
-    solver.add(*tuple(constraints))
-    actual = solver.check()
-    print(f"{name}: {str(actual).upper()}")
-    if actual == unknown:
-        raise RuntimeError(f"{name}: Z3 returned unknown")
-    if expected is not None and actual != expected:
-        raise AssertionError(f"{name}: expected {expected}, got {actual}")
-    if actual != sat:
-        return None
-
-    model = solver.model()
-    if not show_model:
-        return model
-    symbol_list = tuple(symbols)
-    if symbol_list:
-        for index, symbol in enumerate(symbol_list, start=1):
-            label = str(symbol)
-            if len(label) > 100 or "\n" in label:
-                label = f"expression[{index}]"
-            print(f"  {label} = {model.eval(symbol, model_completion=True)}")
-    else:
-        print(f"  witness = {model}")
-    return model
+    return expect_solver_result(name, Solver(), constraints, expected, symbols, show_model)
 
 
 def check_assumption(

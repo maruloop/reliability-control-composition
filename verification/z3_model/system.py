@@ -1,9 +1,9 @@
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
-from z3 import BoolRef, CheckSatResult, ExprRef, sat
+from z3 import BoolRef, CheckSatResult, ExprRef, Not, Solver, sat
 
-from .contracts import check_assumption, check_guarantee, check_safety, expect_result
+from .contracts import expect_solver_result
 
 
 @dataclass(frozen=True)
@@ -67,25 +67,24 @@ class Composition:
         if not self.state_values:
             raise ValueError("the cumulative composition has no state")
         model_name = f"composition through {self.stages[-1]} ({len(self.stages)} stages)"
-        expect_result(f"{model_name} is satisfiable", self.constraints, sat, show_model=False)
+        solver = Solver()
+        solver.add(*self.constraints)
+        expect_solver_result(f"{model_name} is satisfiable", solver, (), sat, show_model=False)
         state = self.state
         for contract in self.contracts:
-            check_assumption(
-                f"{contract.name} assumption violation",
-                self.constraints,
-                contract.assumption(state),
-                assumption_violations[contract.name],
-            )
-            check_guarantee(
-                f"{contract.name} guarantee violation",
-                self.constraints,
-                contract.assumption(state),
-                contract.guarantee(state),
-                guarantee_violations[contract.name],
-            )
-            check_safety(
-                f"{contract.name} safety violation",
-                self.constraints,
-                contract.safety_constraint(state),
-                safety_violations[contract.name],
-            )
+            assumption = contract.assumption(state)
+            guarantee = contract.guarantee(state)
+            safety = contract.safety_constraint(state)
+            assumption_name = f"{contract.name} assumption violation"
+            guarantee_name = f"{contract.name} guarantee violation"
+            safety_name = f"{contract.name} safety violation"
+            print(f"{assumption_name} model is satisfiable: SAT")
+            expect_solver_result(assumption_name, solver, (Not(assumption),),
+                                 assumption_violations[contract.name])
+            expect_solver_result(f"{guarantee_name} contract conditions are satisfiable", solver,
+                                 (assumption,), sat, show_model=False)
+            expect_solver_result(guarantee_name, solver, (assumption, Not(guarantee)),
+                                 guarantee_violations[contract.name])
+            print(f"{safety_name} model is satisfiable: SAT")
+            expect_solver_result(safety_name, solver, (Not(safety),),
+                                 safety_violations[contract.name])

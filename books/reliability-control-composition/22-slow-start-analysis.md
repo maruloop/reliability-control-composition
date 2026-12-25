@@ -40,7 +40,7 @@ LBはReady Replicaへ重みを配り、CacheはhitならDBを読まずmissなら
 
 | ガイドワード | 危険になるシステム文脈とUCA | H |
 | --- | --- | --- |
-| 提供しない | 必須のサービスA・サービスB情報を古いまま返す。 | H22-2 |
+| 提供しない | 必須のサービスAとサービスBの情報を古いまま返す。 | H22-2 |
 | 提供する | Hot KeyのmissをDBへ集中させる。 | H22-1 |
 | 早すぎる・遅すぎる・順序が違う | Warming前に送る、または回復後も送らない。 | H22-1、H22-2 |
 | 早く止めすぎる・長く適用しすぎる | 低重みを固定して利用可能なReplicaを遊休化する。 | H22-2 |
@@ -72,6 +72,7 @@ offered, requested, actual_load = Int("c22_offered"), Int("c22_requested"), Int(
 observed_free = Int("c22_observed_db_free")
 old_weight, max_increase = Int("c22_previous_allocation"), Int("c22_max_increase")
 cold_limit = Int("c22_cold_replica_limit")
+new_replica_id = Int("c22_new_replica_id")
 feedback_bad = Bool("c22_feedback_bad")
 ready = previous["readiness_ready"]
 can_send = And(ready, previous["scale_new_allowed"])
@@ -124,6 +125,7 @@ def connect(plan, actual, atomic):
         "slowstart_observed_free": observed_free, "slowstart_actual_free": safe_free,
         "slowstart_old_weight": old_weight, "slowstart_max_increase": max_increase,
         "slowstart_cold_limit": cold_limit,
+        "slowstart_input_replica": new_replica_id, "slowstart_target_replica": new_replica_id,
         "slowstart_feedback_bad": feedback_bad,
         "readiness_new_db": actual, "scale_new_db": actual,
         "priority_critical_admitted": base_critical_admitted + If(new_critical, actual, 0),
@@ -151,7 +153,8 @@ naive = session.extend(
         "A22: slow-start traffic and capacity observation",
         lambda s: And(s["slowstart_input_load"] <= s["slowstart_plan"],
                       s["slowstart_observed_free"] <= s["slowstart_actual_free"]),
-        lambda s: And(s["slowstart_plan"] <= s["slowstart_observed_free"],
+        lambda s: And(s["slowstart_target_replica"] == s["slowstart_input_replica"],
+                      s["slowstart_plan"] <= s["slowstart_observed_free"],
                       s["slowstart_plan"] <= s["slowstart_cold_limit"],
                       s["slowstart_plan"] <= s["slowstart_old_weight"] + s["slowstart_max_increase"],
                       Implies(s["slowstart_feedback_bad"],
@@ -249,6 +252,12 @@ check_counterexample(
     "cold-cache allocation exceeds actual shared capacity",
     session.constraints,
     Not(contract.safety_constraint(session.state)),
+    unsat,
+)
+check_counterexample(
+    "limiting cold traffic changes the replica identity",
+    session.constraints,
+    session.state["slowstart_target_replica"] != session.state["slowstart_input_replica"],
     unsat,
 )
 check_counterexample(

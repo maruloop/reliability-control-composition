@@ -65,6 +65,7 @@ from verification.z3_model import ControllerContract, check_counterexample
 previous = session.state
 a_succeeds, b_succeeds = Bool("c13_a_succeeds"), Bool("c13_b_succeeds")
 c_succeeds, c_cb_open = Bool("c13_c_succeeds"), Bool("c13_c_cb_open")
+c_refusal_signal = Bool("c13_c_normal_refusal")
 c_latency = Int("c13_c_latency")
 observed_a, observed_b, observed_c = Bool("c13_observed_a"), Bool("c13_observed_b"), Bool("c13_observed_c")
 remaining = previous["deadline_actual_remaining"]
@@ -74,10 +75,13 @@ c_attempted = And(Not(c_cb_open), available > 0)
 c_wait = If(c_attempted, If(c_latency < available, c_latency, available), 0)
 actual_a = And(previous["sent"] > 0, a_succeeds)
 actual_b = b_succeeds
-actual_c = And(c_attempted, c_latency <= available, c_succeeds)
-c_failure_counted = And(c_attempted, c_latency <= available, Not(observed_c))
+c_normal_refusal = And(c_attempted, c_latency <= available, c_refusal_signal)
+actual_c = And(c_attempted, c_latency <= available, Not(c_normal_refusal), c_succeeds)
+c_failure_counted = And(c_attempted, c_latency <= available,
+                        Not(c_normal_refusal), Not(observed_c))
 reason = If(observed_c, 0, If(c_cb_open, 1,
-            If(Or(Not(c_attempted), c_latency > available), 2, 3)))
+            If(Or(Not(c_attempted), c_latency > available), 2,
+               If(c_normal_refusal, 4, 3))))
 
 naive_success = Or(observed_a, observed_b)
 naive = session.extend(
@@ -87,7 +91,10 @@ naive = session.extend(
      "response_actual_c": actual_c, "response_observed_a": observed_a,
      "response_observed_b": observed_b, "response_observed_c": observed_c,
      "response_c_cb_open": c_cb_open, "response_c_attempted": c_attempted,
-     "response_c_failure_counted": c_failure_counted, "response_c_wait": c_wait,
+     "response_c_failure_counted": c_failure_counted,
+     "response_c_actual_failure": And(c_attempted, c_latency <= available,
+                                       Not(c_normal_refusal), Not(c_succeeds)),
+     "response_c_normal_refusal": c_normal_refusal, "response_c_wait": c_wait,
      "response_budget_fits": remaining >= reserve,
      "response_success": naive_success, "response_error": Not(naive_success),
      "response_complete": naive_success,
@@ -214,6 +221,12 @@ check_counterexample(
     unsat,
 )
 check_counterexample(
+    "normal C admission refusal is counted as an execution failure",
+    [*session.constraints, c_normal_refusal],
+    c_failure_counted,
+    unsat,
+)
+check_counterexample(
     "successful response lacks its return reservation",
     [*session.constraints, remaining < reserve],
     success,
@@ -232,8 +245,8 @@ check_counterexample(
 | 必須結果の片方だけで成功を返す制御は安全か | SAT。結果の観測が正確でも、もう片方が欠けた成功を返せます。 |
 | 二つの必須結果を確認すれば常に安全か | 不正確な観測ではSC13違反がSATです。A13の下では違反はUNSATです。 |
 | サービスCだけ欠けても成功できるか | SAT。サービスAとサービスBがそろい、サービスCがCBで遮断される例では、欠損理由付きの部分応答になります。 |
-| サービスCのCB OPENを送信済みの失敗として数えるか | UNSAT。サービスCへの未送信と実行後の失敗を区別します。 |
+| サービスCのCB OPENを送信済みの失敗として数えるか | UNSAT。サービスCへの未送信と実行後の失敗を区別します。正常なAdmission拒否を実行後の失敗に数える場合もUNSATです。 |
 | 任意のサービスCの待機が返却予約を消費するか | 成功応答に必要な返却予約が足りない場合の成功と、任意情報の待機による予約の消費はいずれもUNSATです。期限の計時や返却処理そのものは別の前提です。 |
 | 先行契約はどうなるか | 送信判断を変更しないため、第12章までのGuaranteeと未解決の前提を再検査して引き継ぎます。 |
 
-このモデルの理由コードは、遮断、時間不足、実行後失敗を区別する抽象値です。結果の真正性やBFFとサービス間の通信、Cacheへの保存、クライアントの表示・Retryは検証していません。サービスBの送信経路は独立した成功入力として簡略化しています。
+このモデルの理由コードは、遮断、時間不足、正常なAdmission拒否、実行後失敗を区別する抽象値です。拒否理由が正しく分類されることを前提とします。結果の真正性やBFFとサービス間の通信、Cacheへの保存、クライアントの表示・Retryは検証していません。サービスBの送信経路は独立した成功入力として簡略化しています。

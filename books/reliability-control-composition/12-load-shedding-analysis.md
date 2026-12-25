@@ -55,7 +55,7 @@ Load SheddingはBFF入口でクラスを分類し、サービスAのAdmissionが
 
 第11章までの送信案を重要クラスと通常クラスに分け、両者を同じAdmissionへ渡します。第11章のRetryとHedge、CB、Deadline、Quota、permitを通った合計が、この章の判定前の送信案です。Admissionはこの合計を増やしません。
 
-A12は、Admissionが観測する共有容量とクラス別使用量が実際と一致し、受付前に未使用の最低予約枠まで収まっていることです。G12は各クラスを観測上の需要と空き容量の範囲で受け付けること、SC12は受付前に予約を守れている場合、受付後も共有容量と未使用の最低予約枠を守ることです。これらは同じ容量単位と同じ判断時点で測定するとします。
+A12は、Admissionが観測する共有容量とクラス別使用量が実際と一致し、受付前に未使用の最低予約枠まで収まっていることです。G12は各クラスを観測上の需要と空き容量の範囲で受け付け、その合計を共通の送信数に一致させること、SC12は受付前に予約を守れている場合、受付後も共有容量と未使用の最低予約枠を守ることです。これらは同じ容量単位と同じ判断時点で測定するとします。
 
 まず二つのクラスが同じ空き枠をそれぞれ上限として使う場合を調べます。次に、重要・通常の未使用予約枠を確保してから、残余を重要、通常の順で使う制御に置き換えます。分類が正しいことと、空き枠の確認と更新が一体であることはモデルの前提です。
 
@@ -132,7 +132,8 @@ naive = session.extend(
                       s["priority_normal_observed"] == s["priority_normal_used"],
                       reserved_requirement(s["priority_critical_used"],
                                            s["priority_normal_used"]) <= s["priority_capacity"]),
-        lambda s: And(s["priority_critical_admitted"] <= s["priority_critical_offered"],
+        lambda s: And(s["priority_critical_admitted"] + s["priority_normal_admitted"] == s["sent"],
+                      s["priority_critical_admitted"] <= s["priority_critical_offered"],
                       s["priority_normal_admitted"] <= s["priority_normal_offered"],
                       s["priority_critical_admitted"] <= s["priority_observed_capacity"] -
                           s["priority_critical_observed"] - s["priority_normal_observed"],

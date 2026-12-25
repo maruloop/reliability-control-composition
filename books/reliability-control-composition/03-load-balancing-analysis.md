@@ -122,6 +122,7 @@ lb = session.extend(
         "limiter_budget": chosen_observed,
         "limiter_capacity": chosen_actual,
         "limiter_admitted": sent,
+        "limiter_total_arrivals": sent,
         "sent": sent,
     },
 ).add_contract(
@@ -182,6 +183,7 @@ session = stale.extend(
         "quota_observed": remaining_quota,
         "quota_actual": remaining_quota,
         "limiter_admitted": reserved_sent,
+        "limiter_total_arrivals": reserved_sent,
         "sent": reserved_sent,
     },
 )

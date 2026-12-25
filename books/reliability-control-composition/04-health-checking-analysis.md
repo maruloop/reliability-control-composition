@@ -89,7 +89,8 @@ session = session.extend(
         "health_selected_serves": selected_serves,
         "replica_chosen": chosen, "replica_observed": observed,
         "replica_actual": actual, "limiter_budget": observed,
-        "limiter_capacity": actual, "limiter_admitted": sent, "sent": sent,
+        "limiter_capacity": actual, "limiter_admitted": sent,
+        "limiter_total_arrivals": sent, "sent": sent,
     },
 ).add_contract(
     ControllerContract(

@@ -12,7 +12,7 @@ title: "8-3 設計判断 — 終了確認をRetryの条件にする"
 
 サービスAの処理が300ms、BFFの期限が100msなら、BFFの待機終了だけではサービスAの実処理終了を意味しません。Cancellation confirmationを受ける前のRetryは、同じKeyを二重に更新し得ます。したがって「Timeoutしたら即Retry」ではなく、「TimeoutしてCancellationを送り、終了確認を得るまで同じKeyを抑制する」と判断します。
 
-TrafficControlのLean抜粋は、待機終了と確認済み終了をBoolで分けた局所規則だけを確認します。Cancellationの配送遅延、workerの協調性、分散ロックは証明範囲外です。
+第2節のZ3モデルは、待機終了、Cancellationの配送とworkerによる適用、confirmationを分けて確認します。配送にかかる時間、workerがいつ応じるか、分散ロックは検証範囲外です。
 
 ## 採用する責務
 

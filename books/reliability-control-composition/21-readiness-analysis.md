@@ -53,7 +53,7 @@ LS21-3　サービスAとサービスBが互いのReadyを待ち、最初から�
 
 ## 4. 新ReplicaのReadinessを合成する
 
-第20章の新Replica向けCold Cache負荷を、Readinessの判定後にだけ開始します。既存Replicaへの送信と確保済み容量は引き継ぎます。新Replicaが候補から外れる場合は、そのReplica向けに予約したBFF・サービスA・DBと共有Quotaの枠を戻します。
+第20章の新Replica向けCold Cache負荷を、Readinessの判定後にだけ開始します。既存Replicaへの送信と確保済み容量は引き継ぎます。新Replicaが候補から外れる場合は、そのReplica向けの未送信分を共通の送信数とAdmission計上から外し、保留需要へ戻します。
 
 Readiness Controllerは、プロセス、必須設定、接続プール、Cache機能の初期化、初回Startup Checkを観測します。Cache機能の初期化とデータが温まっていることは別です。A21はこれらの観測が実際の状態と一致することです。G21は観測上すべての準備が完了した場合だけReadyとすること、SC21は実際の準備が完了したReplicaだけを新規送信先にすることです。
 
@@ -89,15 +89,11 @@ def connect(ready):
         "readiness_actual_cache": actual_cache, "readiness_observed_cache": observed_cache,
         "readiness_actual_startup": actual_startup, "readiness_observed_startup": observed_startup,
         "scale_new_db": new_db,
-        "pool_occupied": previous["pool_occupied"] - returned,
-        "permit_bff_actual": previous["permit_bff_actual"] - returned,
-        "permit_bff_observed": previous["permit_bff_observed"] - returned,
-        "permit_service_actual": previous["permit_service_actual"] - returned,
-        "permit_service_observed": previous["permit_service_observed"] - returned,
-        "permit_db_actual": previous["permit_db_actual"] - returned,
-        "permit_db_observed": previous["permit_db_observed"] - returned,
-        "quota_actual": previous["quota_actual"] + returned,
-        "quota_observed": previous["quota_observed"] + returned,
+        "scale_current_flow": previous["scale_current_flow"] - returned,
+        "scale_other_held": previous["scale_other_held"] + returned,
+        "sent": previous["sent"] - returned,
+        "limiter_admitted": previous["limiter_admitted"] - returned,
+        "limiter_total_arrivals": previous["limiter_total_arrivals"] - returned,
     }
 
 
@@ -214,6 +210,6 @@ check_counterexample(
 | 共有依存先の現在状態を全経路のReady条件にするとどうなるか | SAT。ローカルで提供できる機能があっても、依存先障害だけで候補を外す例です。 |
 | 相互に相手のReadyを待つとどうなるか | 双方Not Readyの固定点がSATです。この一状態から、実際に永久停止するとは断定しません。 |
 | ローカル準備とStartupを確認すれば安全か | 観測誤りによるSC21違反はSATです。A21の下では違反はUNSATです。 |
-| Readyを外した新Replicaへの送信は残るか | UNSAT。第20章で予約した新Replica向け負荷を戻し、先行する共有容量の契約を再検査します。 |
+| Readyを外した新Replicaへの送信は残るか | UNSAT。第20章の新Replica向け未送信分を共通の送信数から戻し、先行する共有容量の契約を再検査します。 |
 
 Startup後に依存先が使えないときに、どの要求をCacheで処理できるかは機能契約で定める必要があります。このモデルは一つの新Replicaの判断で、実際のProbe配送・成功判定、複数Replicaの起動、Startupの進行性、Cacheの温まり方は保証しません。ReadyはCacheが温まっていることを意味しません。

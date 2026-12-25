@@ -90,7 +90,7 @@ CBとRate Limiterが流入を抑えると、サービスAで観測できる「�
 
 A20aは「低CPUならScale In後も潜在需要を処理できる」という従来のCPU代理指標の前提です。G20aは低CPUの場合だけScale Inを選ぶこと、SC20aはScale In後の容量が潜在需要以上であることです。需要を入口で別途観測する制御のA20bは、その観測が実際の需要と一致することです。G20bは観測した需要がScale In後の容量に収まる場合だけ縮小し、流入・遮断・拒否・保留の合計を保つこと、SC20bも実際の需要を処理できる容量を保つことです。
 
-さらに、新ReplicaのLocal Cacheが冷えている間は、新しい要求一件が共有DB処理を最大一件使うとします。第19章までの送信をCPU観測時点の流量とし、まだ保留中の需要から新たに送る分を同じCB・Deadline・Throttle・Admission経路に加算します。新旧の送信が同じ空き枠を独立に取る場合と、先行送信後の残余枠から予約する場合を比較します。各共有枠は同じ時間窓の同じ単位に正規化した集計値です。追加送信は先行候補が観測上適格な場合にも限定する保守的なモデルです。
+さらに、新ReplicaのLocal Cacheが冷えている間は、新しい要求一件が共有DB処理を最大一件使うとします。第19章までの送信をCPU観測時点の流量とし、まだ保留中の需要から新たに送る分を同じCB・Deadline・Throttle・優先度別Admission経路に加算します。一回の追加判断では、追加要求が重要か通常かを入力として区別します。新旧の送信が同じ空き枠を独立に取る場合と、先行送信後の残余枠から予約する場合を比較します。各共有枠は同じ時間窓の同じ単位に正規化した集計値です。追加送信は先行候補が観測上適格な場合にも限定する保守的なモデルです。
 
 次のコードは `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 20` で第1章から累積して実行します。
 
@@ -98,6 +98,7 @@ A20aは「低CPUならScale In後も潜在需要を処理できる」という�
 from z3 import And, Bool, BoolSort, Function, If, Implies, Int, IntSort, Not, Or, sat, unsat
 
 from verification.z3_model import ControllerContract, check_counterexample
+from verification.z3_model.components import priority_headroom
 
 previous = session.state
 demand, observed_demand = Int("c20_demand"), Int("c20_observed_demand")
@@ -108,6 +109,7 @@ capacity_before = capacity_after + per_replica
 flow = previous["sent"]
 low_cpu = 2 * flow < capacity_before
 new_ready, new_cache_warm = Bool("c20_new_ready"), Bool("c20_new_cache_warm")
+new_critical = Bool("c20_new_priority_is_critical")
 new_demand = Int("c20_new_replica_demand")
 new_allowed = And(new_ready, Not(new_cache_warm), Not(previous["cb_applied_open"]),
                   previous["deadline_actual_remaining"] >=
@@ -132,6 +134,9 @@ def allocate(amount, reserve_existing):
               previous["limiter_frontdoor_capacity"] - previous["limiter_total_arrivals"],
               previous["replica_observed"] - flow,
               If(previous["panic"], previous["panic_budget"] - flow, new_demand))
+    if reserve_existing:
+        bounds += (priority_headroom(previous, previous["priority_critical_admitted"],
+                                     previous["priority_normal_admitted"], new_critical),)
     for bound in bounds:
         amount = minimum(amount, bound)
     return amount
@@ -149,6 +154,11 @@ def connect(scale_down, new_db):
         "scale_post_capacity": If(scale_down, capacity_after, capacity_before),
         "scale_new_db": new_db, "scale_new_ready": new_ready,
         "scale_new_cache_warm": new_cache_warm, "scale_new_allowed": new_allowed,
+        "scale_new_critical": new_critical,
+        "priority_critical_admitted": previous["priority_critical_admitted"] + If(new_critical, new_db, 0),
+        "priority_normal_admitted": previous["priority_normal_admitted"] + If(new_critical, 0, new_db),
+        "priority_critical_offered": previous["priority_critical_offered"] + If(new_critical, new_db, 0),
+        "priority_normal_offered": previous["priority_normal_offered"] + If(new_critical, 0, new_db),
         "sent": total,
         "limiter_admitted": previous["limiter_admitted"] + new_db,
         "limiter_total_arrivals": previous["limiter_total_arrivals"] + new_db,
@@ -203,7 +213,7 @@ naive.check_contracts(
      "A6: retry replay safety": unsat, "A7: throttle feedback": unsat,
      "A8: cancellation confirmation": unsat, "A9: deadline observation and estimate": unsat,
      "A10: permit accounting": sat, "A11: hedge failure-domain observation": unsat,
-     "A12: priority capacity observation": unsat, "A13: response result observation": unsat,
+     "A12: priority capacity observation": sat, "A13: response result observation": unsat,
      "A14: fallback metadata and failure observation": unsat, "A15: cache metadata observation": unsat,
      "A16: layered origin observation": unsat, "A17: stale metadata and failure observation": unsat,
      "A18: negative result and invalidation observation": unsat,
@@ -258,6 +268,52 @@ check_counterexample(
     flow + naive_db > previous["quota_actual"],
     sat,
     [flow, naive_db, previous["quota_actual"], new_ready, new_cache_warm],
+)
+
+overloaded_capacity = Int("c20_overloaded_capacity")
+overloaded_after = Int("c20_overloaded_capacity_after")
+overloaded_demand = Int("c20_overloaded_demand")
+overloaded_observed = Int("c20_overloaded_observed")
+overloaded_low_cpu = Bool("c20_overloaded_low_cpu")
+overloaded_scale_in = And(overloaded_low_cpu, overloaded_observed <= overloaded_after)
+check_counterexample(
+    "accurate demand permits scale-in while already overloaded",
+    [overloaded_after >= 0, overloaded_capacity > overloaded_after,
+     overloaded_demand > overloaded_capacity, overloaded_observed == overloaded_demand],
+    overloaded_scale_in,
+    unsat,
+)
+
+window = Int("c20_low_window")
+missing_duration = Int("c20_missing_duration")
+recovery_delay = Int("c20_recovery_delay")
+low_duration = Int("c20_continuous_low_duration")
+window_conditions = [window > 0, missing_duration >= 0, recovery_delay >= 0,
+                     low_duration >= 0, low_duration <= missing_duration + recovery_delay]
+check_counterexample(
+    "short missing feedback cannot satisfy a continuous-low window",
+    [*window_conditions, missing_duration + recovery_delay < window],
+    low_duration >= window,
+    unsat,
+)
+check_counterexample(
+    "long missing feedback can satisfy a continuous-low window",
+    [*window_conditions, missing_duration + recovery_delay >= window],
+    low_duration >= window,
+    sat,
+    [window, missing_duration, recovery_delay, low_duration],
+)
+
+db_capacity, db_used = Int("c20_generic_db_capacity"), Int("c20_generic_db_used")
+db_per_request, db_offered = Int("c20_generic_db_per_request"), Int("c20_generic_db_offered")
+db_headroom = If(db_per_request == 0, db_offered, (db_capacity - db_used) / db_per_request)
+db_granted = If(db_offered < db_headroom, db_offered, db_headroom)
+check_counterexample(
+    "symbolic per-request DB cost exceeds shared capacity",
+    [db_capacity >= 0, db_used >= 0, db_used <= db_capacity,
+     db_per_request >= 0, db_offered >= 0],
+    db_used + db_granted * db_per_request > db_capacity,
+    unsat,
 )
 
 low_demand = Int("c20_indistinguishable_low_demand")
@@ -339,6 +395,13 @@ check_counterexample(
                session.state["scale_other_held"]),
     unsat,
 )
+priority_contract = next(c for c in session.contracts if c.name == "A12: priority capacity observation")
+check_counterexample(
+    "new replica traffic violates a previously valid priority reservation",
+    [*session.constraints, priority_contract.assumption(session.state)],
+    Not(priority_contract.safety_constraint(session.state)),
+    unsat,
+)
 check_counterexample(
     "new replica traffic bypasses an open circuit",
     [*session.constraints, previous["cb_applied_open"]],
@@ -369,10 +432,13 @@ check_counterexample(
 | --- | --- |
 | 遮断・拒否がなく潜在需要と流入が一致すれば、低CPUの前提を破れるか | UNSAT。Scale In前の容量が少なくとも二台分で、CPUが流入に比例するモデルです。 |
 | CB OPENで需要を隠すとどうなるか | A20aの破壊とScale In後の容量不足が同時にSATです。需要180、二台で各100の例でも、一台への縮小で容量不足になります。 |
+| 現在容量を既に超える需要を正しく観測した場合も縮小するか | UNSAT。初期容量が十分という主モデルの条件を外した別の判断です。 |
 | CB OPEN中だけ縮小を禁じれば十分か | SATの反例があります。CBが閉じていてもAdmission拒否で流入が需要より少なくなる場合です。 |
 | CPUと現在容量だけで二つの需要状態を区別できるか | 同じ入力に異なる決定を要求する条件はUNSAT。決定的な制御器は同じ入力へ同じ結果を返します。 |
+| 連続低負荷の待機期間は一時的な情報欠落を防ぐか | 欠落前は低負荷でなく、欠落と観測回復遅延の合計が待機期間未満なら、縮小条件の成立はUNSATです。長ければSATです。 |
+| 任意のDB処理数を持つ要求にも共有枠を設けられるか | 既存使用量と、一件あたりのDB処理数を変数にした除算による残余枠で、容量超過はUNSATです。 |
 | 上流需要を使うとCPU代理指標の前提も回復するか | いいえ。CPUの前提が偽でも縮小を禁止できる例はSATです。上流需要の観測が正確なA20bの下では、容量不足はUNSATです。 |
-| 新Replica向けの追加送信も先行するCBと受付を通るか | OPEN中の追加送信と、Throttle・Admissionの上限超過はいずれもUNSATです。 |
+| 新Replica向けの追加送信も先行するCBと受付を通るか | OPEN中の追加送信と、Throttle・Admissionの上限超過はいずれもUNSATです。優先度別容量の観測が正確な場合、予約違反もUNSATです。 |
 | Cold CacheによるDB負荷はどうなるか | 旧送信と新Replicaが独立に残余枠を見る場合は共有Quota超過がSATです。既存送信後のBFF・サービスA・DB permitとQuotaを予約する場合、超過はUNSATです。 |
 
-このモデルは一回のScale In判断と同じ期間の負荷を表します。CPUの比例関係、観測の範囲、同じ試行の二重計上防止、容量予約の原子性は前提です。実際のHPAのStabilization Window、Replicaの起動・停止遅延、復旧試行から通常送信へ戻る進行性、Partitionごとの容量や複数期間のCache温まり方は検証していません。
+このモデルは一回のScale In判断と同じ期間の負荷を表します。CPUの比例関係、観測の範囲、同じ試行の二重計上防止、容量予約の原子性は前提です。連続低負荷モデルは、欠落前は低負荷でなく、回復後の観測が遅延内に戻ることを前提とし、実際のHPAのStabilization Windowを再現するものではありません。共通送信モデルは新Replicaの要求一件あたりDB処理を最大一件とし、任意の処理数の除算は別の予算問い合わせで検査しています。Replicaの起動・停止遅延、復旧試行から通常送信へ戻る進行性、Partitionごとの容量や複数期間のCache温まり方は検証していません。

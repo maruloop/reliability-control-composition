@@ -246,6 +246,46 @@ check_invariant_step(
     next_occupancy < workers,
 )
 
+cb_probe_limit = Int("c1_cb_probe_limit")
+cb_probe_inflight = Int("c1_cb_probe_inflight")
+cb_probe_requested = Bool("c1_cb_probe_requested")
+cb_probe_started = If(And(wait_elapsed, cb_probe_requested, cb_probe_inflight < cb_probe_limit), 1, 0)
+cb_probe_pending = cb_probe_inflight + cb_probe_started
+probe_conditions = [cb_probe_limit > 0, cb_probe_inflight >= 0,
+                    cb_probe_inflight <= cb_probe_limit]
+check_counterexample(
+    "atomic probe admission exceeds its shared in-flight limit",
+    probe_conditions,
+    cb_probe_pending > cb_probe_limit,
+    unsat,
+)
+check_counterexample(
+    "first probe is blocked for lack of an earlier success",
+    [*probe_conditions, wait_elapsed, cb_probe_requested,
+     cb_probe_inflight == 0, Not(prior_success)],
+    cb_probe_started == 0,
+    unsat,
+)
+
+service_a_failure = Bool("c1_service_a_failure")
+service_b_failure = Bool("c1_service_b_failure")
+service_a_before = Bool("c1_service_a_before")
+service_b_before = Bool("c1_service_b_before")
+service_a_after = If(service_a_failure, True, service_a_before)
+service_b_after = If(service_b_failure, True, service_b_before)
+check_counterexample(
+    "service A opens while service B keeps its own state",
+    [service_a_failure, Not(service_a_before), Not(service_b_failure)],
+    And(service_a_after, service_b_after == service_b_before),
+    sat,
+)
+check_counterexample(
+    "service A feedback changes an independent service B breaker",
+    [Not(service_b_failure)],
+    service_b_after != service_b_before,
+    unsat,
+)
+
 successes = Int("c1_successes")
 failures = Int("c1_failures")
 min_samples = Int("c1_min_samples")
@@ -262,7 +302,7 @@ session = session.extend(
     "chapter 1: completed-result CB",
     [successes >= 0, failures >= 0, min_samples > 0,
      failure_threshold > 0, offered >= 0, workers > 0,
-     occupied >= 0, occupied <= workers],
+     occupied >= 0, occupied <= workers, *probe_conditions],
     {
         "actual_samples": successes + failures,
         "actual_failures": failures,
@@ -272,6 +312,8 @@ session = session.extend(
         "failure_threshold": failure_threshold,
         "cb_open": trip,
         "cb_applied_open": trip,
+        "cb_probe_limit": cb_probe_limit,
+        "cb_probe_pending": cb_probe_pending,
         "pool_capacity": workers,
         "pool_occupied": occupied,
         "offered": offered,
@@ -289,10 +331,12 @@ session = session.extend(
         "A1: CB feedback",
         lambda s: And(s["observed_samples"] == s["actual_samples"],
                       s["observed_failures"] == s["actual_failures"]),
-        lambda s: s["cb_open"] == And(
+        lambda s: And(s["cb_open"] == And(
             s["actual_samples"] >= s["min_samples"],
             s["actual_failures"] >= s["failure_threshold"]),
-        lambda s: Implies(s["cb_applied_open"], s["sent"] == 0),
+            s["cb_probe_pending"] <= s["cb_probe_limit"]),
+        lambda s: And(Implies(s["cb_applied_open"], s["sent"] == 0),
+                      s["cb_probe_pending"] <= s["cb_probe_limit"]),
     )
 )
 session.check_contracts(
@@ -307,6 +351,8 @@ session.check_contracts(
 | 最初の完了前に共有枠が埋まるか | SAT。空の枠への送信と後続要求の到着を一回の判断で表した反例です。 |
 | LS1-2〜LS1-6の条件下で危険な状態になり得るか | それぞれSAT。古い完了結果、部分復旧、試行の開始条件・数、遮断の決定と適用の間を、それぞれ別の簡略モデルで表しています。 |
 | 完了後、遮断なしで空き枠が再び埋まるか | SAT。新たな需要が空き枠以上ある条件です。 |
+| サービスAのCBが開くとサービスBも変わるか | サービスB自身の障害Feedbackがなければ、サービスAの状態変更だけでサービスBのCBは変わりません。 |
+| 最初のProbeと共有Probe枠はどうなるか | 待機時間後、先行成功がなくても空き枠があれば開始でき、原子的な受付後の未完了Probe数が上限を超えるケースはUNSATです。 |
 | OPENを適用すると通常送信を止められるか | UNSAT。遮断を送信処理へ即時に適用し、既存の処理は維持するモデルです。 |
 | 正の予約枠は維持できるか | 初期状態と一回の遷移の帰納ステップがともにUNSAT。占有数の確認と枠の取得が原子的で、占有数の減少を含む他の遷移もこの条件を保つことが必要です。 |
 | A1とG1、SC1 | それぞれの違反はUNSAT。第1章では観測値を実際の完了結果と同一として定義しています。 |

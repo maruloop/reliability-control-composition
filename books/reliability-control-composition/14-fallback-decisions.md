@@ -26,4 +26,4 @@ BFFがFallbackの選択と理由表示を担い、サービスCは最新値の�
 
 Fallback Storeを共有Cacheに置くと、複数Replicaが同じ値を使えます。一方、Cache障害が全Replicaを同時に巻き込む可能性があります。次章でCacheの責務と障害境界を決めます。[15-1 Cacheで応答を再利用する](./15-cache)
 
-採用条件は、サービスCの実行後失敗が記録され、originFetchedAtからの年齢が最大300秒以内で、fallbackフラグを返すことです。A・Bの必須情報はFallbackで置換しません。
+採用条件は、サービスCの実行後失敗が記録され、originFetchedAtからの年齢が最大300秒以内で、fallbackフラグを返すことです。サービスAとサービスBの必須情報はFallbackで置換しません。

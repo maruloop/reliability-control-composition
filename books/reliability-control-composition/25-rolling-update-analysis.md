@@ -213,7 +213,8 @@ check_counterexample(
 )
 check_counterexample(
     "old replica is drained while unfinished work still has grace",
-    [*naive.constraints, previous["drain_actual_running"], Not(previous["drain_force"])],
+    [*naive.constraints, previous["drain_actual_running"],
+     Not(previous["drain_expired"]), Not(previous["drain_force"])],
     naive_drain,
     sat,
 )
@@ -275,6 +276,47 @@ check_counterexample(
     drain_old,
     unsat,
 )
+priority_contract = next(c for c in session.contracts if c.name == "A12: priority capacity observation")
+check_counterexample(
+    "final composition sends while shared quota is exhausted",
+    [*session.constraints, session.state["quota_actual"] == 0],
+    session.state["sent"] > 0,
+    unsat,
+)
+check_counterexample(
+    "final composition sends after the deadline veto",
+    [*session.constraints,
+     session.state["deadline_actual_remaining"] <
+         session.state["deadline_estimated_cost"] + session.state["deadline_reserve"]],
+    session.state["sent"] > 0,
+    unsat,
+)
+check_counterexample(
+    "final retry starts without same-attempt confirmation",
+    session.constraints,
+    And(session.state["cancellation_retry_started"],
+        Or(Not(session.state["cancellation_confirmed"]),
+           Not(session.state["cancellation_same_attempt"]))),
+    unsat,
+)
+check_counterexample(
+    "final retry reservation survives without confirmation",
+    [*session.constraints, Not(session.state["cancellation_confirmed"])],
+    session.state["retry_permitted"] > 0,
+    unsat,
+)
+check_counterexample(
+    "final retry and hedge exceed the shared budget",
+    session.constraints,
+    session.state["retry_permitted"] + session.state["hedge_permitted"] > session.state["retry_budget"],
+    unsat,
+)
+check_counterexample(
+    "final composition violates priority reservation under accurate observation",
+    [*session.constraints, priority_contract.assumption(session.state)],
+    Not(priority_contract.safety_constraint(session.state)),
+    unsat,
+)
 check_counterexample(
     "compatible ready generation can be selected",
     [*session.constraints, contract.assumption(session.state)],
@@ -296,6 +338,7 @@ check_counterexample(
 | 容量があり失敗数が閾値未満なら、正常な受付拒否だけで送信を止めるか | 正確な分類の下ではUNSATです。期限や候補など先行条件を満たし、更新前に送信できる場合です。 |
 | 互換性・世代・Ready数・需要・実行状態の観測が正確ならどうなるか | A25の下でSC25違反はUNSATです。第1章のCB観測がそれ以前に正確なら、世代別分類の追加後もA1違反はUNSATです。 |
 | 世代の観測が誤っても安全か | いいえ。正常な503を誤分類できる割当てがSATです。契約検査と世代の伝達は別途必要です。 |
+| 最終構成は先行する送信制約を保つか | 共有Quota枯渇時とDeadline不足時の送信、確認なしRetry、Retry・Hedgeの予算超過はいずれもUNSATです。正確な観測の下では優先度予約の違反もUNSATです。 |
 | 採用条件は常に更新を止めるのか | 互換な新Replicaの選択と、容量・処理条件を満たした旧ReplicaのDrainはいずれもSATです。 |
 
 このモデルは一つの応答分類と一台のDrain判断を表します。Ready数から独立に扱う容量の抽象化、観測の時刻と範囲、共有予約の原子性、世代別の理由伝達は前提です。実際のHTTP契約、複数世代の同時更新、Rollback、Graceの配送や更新全体の完了は検証していません。

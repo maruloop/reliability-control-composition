@@ -114,7 +114,8 @@ session = model.extend(
     [],
     {"offered": base_offered + permitted, "sent": sent,
      "limiter_admitted": sent, "limiter_total_arrivals": sent,
-     "retry_permitted": permitted, "cancellation_retry_started": retry_started},
+     "retry_permitted": permitted, "retry_base_offered": base_offered,
+     "cancellation_retry_started": retry_started},
 ).add_contract(
     ControllerContract(
         "A8: cancellation confirmation",

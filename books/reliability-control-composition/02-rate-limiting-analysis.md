@@ -104,7 +104,7 @@ Rate Limiterには、受付予算と実容量が不足する文脈で要求を�
 | 制御器 | 前提 | 保証と安全制約 |
 | --- | --- | --- |
 | BFFのCB | A1：対象期間の観測件数と実行失敗件数が実際の完了結果に一致する。 | G1：その結果の閾値判定に従って遮断する。SC1：OPENの適用中は通常送信を始めない。 |
-| サービスAのRate Limiter | A2：受付周期の残予算が、同じ時点の実処理能力以内である。 | G2：受付件数は予算を超えない。SC2：受付件数は実処理能力を超えない。 |
+| サービスAのRate Limiter | A2：受付予算は実処理能力以内で、受付処理に到達する総数は入口の処理能力以内である。 | G2：受付件数は予算を超えない。SC2：受付件数は実処理能力以内で、入口の処理能力も超えない。 |
 
 G2はローカルの予算に対する保証です。実処理能力の低下や、観測と受付の間に他の処理が枠を使う場合に、A2が成立するとは限りません。予算の確認と消費を原子的に行うことも別の条件です。
 
@@ -122,6 +122,7 @@ from verification.z3_model import (
 previous = session.state
 budget = Int("c2_budget")
 physical_capacity = Int("c2_physical_capacity")
+frontdoor_capacity = Int("c2_frontdoor_capacity")
 incoming = Int("c2_incoming")
 admitted = If(incoming < budget, incoming, budget)
 refusals = incoming - admitted
@@ -138,12 +139,14 @@ status_sent = If(status_trip, 0, pool_limited)
 
 status_only = session.extend(
     "chapter 2: status-only refusal feedback",
-    [budget > 0, physical_capacity >= 0, incoming >= 0,
+    [budget > 0, physical_capacity >= 0, incoming >= 0, frontdoor_capacity >= incoming,
      previous["actual_samples"] == admitted],
     {
         "limiter_budget": budget,
         "limiter_capacity": physical_capacity,
         "limiter_incoming": incoming,
+        "limiter_total_arrivals": incoming,
+        "limiter_frontdoor_capacity": frontdoor_capacity,
         "limiter_admitted": admitted,
         "limiter_refusals": refusals,
         "observed_samples": status_samples,
@@ -155,9 +158,11 @@ status_only = session.extend(
 ).add_contract(
     ControllerContract(
         "A2: admission budget",
-        lambda s: s["limiter_budget"] <= s["limiter_capacity"],
+        lambda s: And(s["limiter_budget"] <= s["limiter_capacity"],
+                      s["limiter_total_arrivals"] <= s["limiter_frontdoor_capacity"]),
         lambda s: s["limiter_admitted"] <= s["limiter_budget"],
-        lambda s: s["limiter_admitted"] <= s["limiter_capacity"],
+        lambda s: And(s["limiter_admitted"] <= s["limiter_capacity"],
+                      s["limiter_total_arrivals"] <= s["limiter_frontdoor_capacity"]),
     )
 )
 status_only.check_contracts(

@@ -15,7 +15,7 @@ Load Shedding、優先度別Admission、Retry、Adaptive ThrottlingをSTPAで合
 
 ## 2. 制御構造
 
-Load SheddingはBFF入口でクラスを分類し、サービスAのAdmissionが共有容量を割り当てます。Retryは実行後の一時失敗だけを再試行し、Adaptive Throttlingはクラス別受付率、in-flight、DB遅延をFeedbackにします。サービスCは任意情報なので、重要要求のサービスA・サービスB処理を守るため先に省略できます。
+Load SheddingはBFF入口でクラスを分類し、サービスAのAdmissionが共有容量を割り当てます。Retryは実行後の一時失敗だけを再試行し、Adaptive Throttlingはクラス別受付率、in-flight、DB遅延をFeedbackにします。サービスCは任意情報なので、重要要求のサービスAとサービスBの処理を守るため先に省略できます。
 
 ## 3. UCA（4つのガイドワード）
 
@@ -49,7 +49,7 @@ Load SheddingはBFF入口でクラスを分類し、サービスAのAdmissionが
 1. LS12-1　サービスAの容量100に通常クラスが先に到着し、Admissionが共有余力まで貸し出す。重要クラスが到着した時点で最低60を確保できず、サービスAとサービスBを必要とする集約要求が拒否される。［CA12-1 → H12-1 → L12-1］
 2. LS12-2　重要60と通常20を予約せず、DB遅延が見えてから初めてSheddingを始める。受付済み処理が枠を使い切り、サービスAの応答遅延がBFFの共有枠へ波及する。［CA12-1 → H12-2 → L12-2］
 3. LS12-3　通常クラスへの理由付き503をRetryが実行後失敗と分類する。Retryが到着率をさらに増やし、Adaptive Throttlingはサービス全体の拒否率だけを見て重要クラスまで絞る。［CA12-2 → H12-1、H12-2 → L12-1］
-4. LS12-4　サービスCの任意情報を重要要求と同じAdmission枠で処理し、Cの遅延がサービスAとサービスBの必須応答を待たせる。［CA12-1 → H12-2 → L12-1］
+4. LS12-4　サービスCの任意情報を重要要求と同じAdmission枠で処理し、サービスCの遅延がサービスAとサービスBの必須応答を待たせる。［CA12-1 → H12-2 → L12-1］
 
 ## 5. 共有容量と優先度別の予約を合成する
 

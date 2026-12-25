@@ -57,7 +57,7 @@ LS22-3　悪化時の減重みが全Replicaの流量を旧Replicaへ寄せ、別
 
 A22はLBが予想した配分数が実際の配分数以上で、DB残余枠の観測が実際を過大評価しないことです。G22は観測したDB枠と一周期の増加上限に配分案を収め、悪化時は増やさないことです。SC22は実際にCold Cacheへ届くDB負荷を先行送信後の共有枠以内に抑えることです。
 
-最初はReadyだけを理由に要求された配分を与えます。次にDB枠と増加幅を使い、さらにCB・Deadline・Throttle・Admissionを通してから、BFF・サービスA・DB permitと共有Quotaの残余を原子的に取得します。これによりLBの予測が外れても、取得できた枠を超えて送信しません。
+最初はReadyだけを理由に要求された配分を与えます。次にReplica別のCold Cache上限、DB枠と増加幅を使い、さらにCB・Deadline・Throttle・Admissionを通してから、BFF・サービスA・DB permit、共有Quotaと優先度別予約の残余を原子的に取得します。これによりLBの予測が外れても、取得できた枠を超えて送信しません。
 
 次のコードは `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 22` で先行章を含めて実行します。ここで重みの換算値、流量、枠は同じ期間の要求数です。
 
@@ -65,11 +65,13 @@ A22はLBが予想した配分数が実際の配分数以上で、DB残余枠の�
 from z3 import And, Bool, If, Implies, Int, Not, Or, sat, unsat
 
 from verification.z3_model import ControllerContract, check_counterexample
+from verification.z3_model.components import priority_headroom
 
 previous = session.state
 offered, requested, actual_load = Int("c22_offered"), Int("c22_requested"), Int("c22_actual_load")
 observed_free = Int("c22_observed_db_free")
 old_weight, max_increase = Int("c22_previous_allocation"), Int("c22_max_increase")
+cold_limit = Int("c22_cold_replica_limit")
 feedback_bad = Bool("c22_feedback_bad")
 ready = previous["readiness_ready"]
 can_send = And(ready, previous["scale_new_allowed"])
@@ -78,6 +80,11 @@ base_sent = previous["sent"] - old_new
 base_admitted = previous["limiter_admitted"] - old_new
 base_arrivals = previous["limiter_total_arrivals"] - old_new
 base_held = previous["scale_other_held"] + old_new
+new_critical = previous["scale_new_critical"]
+base_critical_admitted = previous["priority_critical_admitted"] - If(new_critical, old_new, 0)
+base_normal_admitted = previous["priority_normal_admitted"] - If(new_critical, 0, old_new)
+base_critical_offered = previous["priority_critical_offered"] - If(new_critical, old_new, 0)
+base_normal_offered = previous["priority_normal_offered"] - If(new_critical, 0, old_new)
 
 
 def minimum(left, right):
@@ -97,6 +104,9 @@ def available(reserve_existing):
               previous["replica_observed"] - base_sent,
               If(previous["panic"], previous["panic_budget"] - base_sent, base_held),
               base_held)
+    if reserve_existing:
+        bounds += (priority_headroom(previous, base_critical_admitted,
+                                     base_normal_admitted, new_critical),)
     value = bounds[0]
     for bound in bounds[1:]:
         value = minimum(value, bound)
@@ -113,8 +123,13 @@ def connect(plan, actual, atomic):
         "slowstart_requested": requested, "slowstart_input_load": actual_load,
         "slowstart_observed_free": observed_free, "slowstart_actual_free": safe_free,
         "slowstart_old_weight": old_weight, "slowstart_max_increase": max_increase,
+        "slowstart_cold_limit": cold_limit,
         "slowstart_feedback_bad": feedback_bad,
         "readiness_new_db": actual, "scale_new_db": actual,
+        "priority_critical_admitted": base_critical_admitted + If(new_critical, actual, 0),
+        "priority_normal_admitted": base_normal_admitted + If(new_critical, 0, actual),
+        "priority_critical_offered": base_critical_offered + If(new_critical, actual, 0),
+        "priority_normal_offered": base_normal_offered + If(new_critical, 0, actual),
         "scale_current_flow": base_sent + actual,
         "scale_other_held": base_held - actual,
         "sent": base_sent + actual,
@@ -129,7 +144,7 @@ naive = session.extend(
     "chapter 22: immediate traffic on readiness",
     [offered >= 0, requested >= 0, requested <= offered,
      actual_load >= 0, actual_load <= offered, observed_free >= 0,
-     old_weight >= 0, max_increase >= 0],
+     old_weight >= 0, max_increase >= 0, cold_limit >= 0],
     connect(naive_plan, naive_actual, False),
 ).add_contract(
     ControllerContract(
@@ -137,11 +152,13 @@ naive = session.extend(
         lambda s: And(s["slowstart_input_load"] <= s["slowstart_plan"],
                       s["slowstart_observed_free"] <= s["slowstart_actual_free"]),
         lambda s: And(s["slowstart_plan"] <= s["slowstart_observed_free"],
+                      s["slowstart_plan"] <= s["slowstart_cold_limit"],
                       s["slowstart_plan"] <= s["slowstart_old_weight"] + s["slowstart_max_increase"],
                       Implies(s["slowstart_feedback_bad"],
                               s["slowstart_plan"] <= s["slowstart_old_weight"]),
                       Implies(Not(s["readiness_ready"]), s["slowstart_plan"] == 0)),
         lambda s: And(s["slowstart_actual"] <= s["slowstart_actual_free"],
+                      s["slowstart_actual"] <= s["slowstart_cold_limit"],
                       Implies(Not(s["readiness_ready"]), s["slowstart_actual"] == 0)),
     )
 )
@@ -167,7 +184,8 @@ def check_all(composition, unsafe):
     g_sat = {"A4: health evidence"}
     if unsafe:
         g_sat |= {"A0: BFF pool capacity", "A3: quota observation",
-                  "A10: permit accounting", "A22: slow-start traffic and capacity observation"}
+                  "A10: permit accounting", "A12: priority capacity observation",
+                  "A22: slow-start traffic and capacity observation"}
     s_sat = safety_sat if unsafe else safety_sat - {
         "A0: BFF pool capacity", "A3: quota observation", "A10: permit accounting",
         "A22: slow-start traffic and capacity observation",
@@ -204,7 +222,8 @@ check_counterexample(
 )
 
 step_limit = If(feedback_bad, old_weight, old_weight + max_increase)
-plan = If(can_send, minimum(minimum(requested, observed_free), step_limit), 0)
+plan = If(can_send, minimum(minimum(minimum(requested, observed_free),
+                                    step_limit), cold_limit), 0)
 actual = If(can_send, minimum(minimum(actual_load, plan), safe_free), 0)
 session = naive.extend(
     "chapter 22: bounded increase and atomic shared reservation",
@@ -219,10 +238,23 @@ check_counterexample(
     plan > old_weight,
     unsat,
 )
+priority_contract = next(c for c in session.contracts if c.name == "A12: priority capacity observation")
+check_counterexample(
+    "slow-start traffic violates a previously valid priority reservation",
+    [*session.constraints, priority_contract.assumption(session.state)],
+    Not(priority_contract.safety_constraint(session.state)),
+    unsat,
+)
 check_counterexample(
     "cold-cache allocation exceeds actual shared capacity",
     session.constraints,
     Not(contract.safety_constraint(session.state)),
+    unsat,
+)
+check_counterexample(
+    "cold replica exceeds its own allocation limit",
+    session.constraints,
+    actual > cold_limit,
     unsat,
 )
 check_counterexample(
@@ -244,6 +276,7 @@ check_counterexample(
 | --- | --- |
 | Readyと同時に通常配分を与えるとどうなるか | SAT。配分と残余枠の観測が正確でも、実流量が既存送信後のDB枠を超え得ます。需要1,000・配分200・残余100の例もSATです。 |
 | 悪いFeedbackを無視して配分を増やせるか | SAT。採用した増加停止条件の下ではUNSATです。 |
+| Replica別のCold Cache上限を超えるか | UNSAT。共有DB枠とは別にReplicaごとの上限を適用します。 |
 | 配分案とDB枠の観測は常に正確か | A22違反はSATのままです。実送信前の原子的な取得は、その前提が破れても実負荷を残余枠以内にします。 |
 | ReadyでないReplicaへCold Cache負荷を送るか | SC22違反はUNSAT。第21章の準備状態が正しいという条件は別に必要です。 |
 | 制御が常にゼロ配分になるのではないか | 正の配分が可能な例はSATです。ただし回復後に必ず増えるという進行性は示していません。 |

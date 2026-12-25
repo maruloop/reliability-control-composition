@@ -3,7 +3,7 @@ title: "4-2 合成・分析・検証 — 通信先の健全性を判断する"
 ---
 
 :::message
-STPAを使い、Service Discovery、Health Checking、Outlier Detectionの判断がLBの候補に届く経路を調べます。
+STPAを使い、Service Discovery、Health Checking、Outlier Detectionの判断がLBの候補に届く経路を調べます。Z3Pyによる前提と安全制約の検証は専門的な内容です。
 
 設計上の結論だけを読む場合は、第3節に進めます。[4-3 設計判断へ進む](./04-health-checking-decisions)
 :::
@@ -41,61 +41,131 @@ Service Discoveryは候補の存在と参加状態を伝えます。Health Check
 2. LS4-2　Probeの資格情報だけが無効です。サービスAは通常のリクエストを処理できますが、すべてのProbeが401になり、LBが健全な候補まで外します。［H4-2 → L4-2］
 3. LS4-3　接続プールが回復した後も、前の失敗で設定した除外期間が残っています。更新を受け取るまで候補が減ったままになります。［H4-2 → L4-2］
 
-## 5. 候補の条件をLeanで確かめる
+## 5. 健全性の観測をLBに合成する
 
-```lean
-namespace HealthEvidence
+第3章のLBは候補の観測済み予算と共有Quotaから送信を判断しました。ここにDiscovery、Readiness、Probeと除外期限を加えます。LBが候補に残すReplicaについて、Probeが実リクエストを処理できる状態を正しく反映することをAssumption A4とします。候補選択は登録済み・Ready・Probe成功・除外期限切れを条件とし、実際に処理不能なReplicaへ送信しないことをSafety Constraint SC4とします。
 
-structure View where
-  registered : Bool
-  probePassed : Bool
-  excludedUntil : Nat
+Probeと実際の状態は別の変数です。したがって、Probeが成功しても実リクエストが失敗する場合や、Probeの資格情報の問題で健全なReplicaを外す場合を表現できます。下のコードは `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 4` で、第1〜3章の合成モデルから順に実行します。
 
-def eligible (view : View) (now : Nat) : Bool :=
-  view.registered && view.probePassed && decide (view.excludedUntil ≤ now)
+```python
+from z3 import And, Bool, If, Implies, Int, Not, Or, sat, unsat
 
-def misplaced (view : View) (now : Nat) (canServe : Bool) : Bool :=
-  eligible view now != canServe
+from verification.z3_model import ControllerContract, check_counterexample
 
-theorem staleSuccessCanRouteToFailure (now exclusion : Nat) (expired : exclusion ≤ now) :
-    misplaced ⟨true, true, exclusion⟩ now false = true := by
-  simp [misplaced, eligible, expired]
+previous = session.state
+registered1, registered2 = Bool("c4_registered1"), Bool("c4_registered2")
+ready1, ready2 = Bool("c4_ready1"), Bool("c4_ready2")
+probe1, probe2 = Bool("c4_probe1"), Bool("c4_probe2")
+serves1, serves2 = Bool("c4_serves1"), Bool("c4_serves2")
+now = Int("c4_now")
+excluded1, excluded2 = Int("c4_excluded_until1"), Int("c4_excluded_until2")
+eligible1 = And(registered1, ready1, probe1, excluded1 <= now)
+eligible2 = And(registered2, ready2, probe2, excluded2 <= now)
+chosen = If(And(eligible1, previous["replica1_observed_budget"] > 0), 1,
+            If(And(eligible2, previous["replica2_observed_budget"] > 0), 2, 0))
+observed = If(chosen == 1, previous["replica1_observed_budget"],
+              If(chosen == 2, previous["replica2_observed_budget"], 0))
+actual = If(chosen == 1, previous["replica1_actual_capacity"],
+            If(chosen == 2, previous["replica2_actual_capacity"], 0))
+selected_eligible = Or(And(chosen == 1, eligible1), And(chosen == 2, eligible2))
+selected_serves = Or(And(chosen == 1, serves1), And(chosen == 2, serves2))
+allowed = If(previous["offered"] < observed, previous["offered"], observed)
+allowed = If(allowed < previous["quota_actual"], allowed, previous["quota_actual"])
+pool_free = previous["pool_capacity"] - previous["pool_occupied"]
+allowed = If(allowed < pool_free, allowed, pool_free)
+sent = If(previous["cb_applied_open"], 0, allowed)
 
-theorem staleFailureCanHideRecovery (now exclusion : Nat) :
-    misplaced ⟨true, false, exclusion⟩ now true = true := by
-  simp [misplaced, eligible]
-
-theorem freshProbeMatchesService (now exclusion : Nat) (canServe : Bool)
-    (expired : exclusion ≤ now) :
-    misplaced ⟨true, canServe, exclusion⟩ now canServe = false := by
-  simp [misplaced, eligible, expired]
-
-theorem exclusionExpires (before after exclusion : Nat)
-    (stillExcluded : before < exclusion) (expired : exclusion ≤ after) :
-    eligible ⟨true, true, exclusion⟩ before = false ∧ eligible ⟨true, true, exclusion⟩ after = true := by
-  simp [eligible, Nat.not_le_of_gt stillExcluded, expired]
-
-theorem removalWins (probe : Bool) (excludedUntil now : Nat) :
-    eligible ⟨false, probe, excludedUntil⟩ now = false := rfl
-
-end HealthEvidence
+session = session.extend(
+    "chapter 4: discovery and health evidence",
+    [now >= 0, excluded1 >= 0, excluded2 >= 0],
+    {
+        "health_registered1": registered1, "health_registered2": registered2,
+        "health_ready1": ready1, "health_ready2": ready2,
+        "health_probe1": probe1, "health_probe2": probe2,
+        "health_serves1": serves1, "health_serves2": serves2,
+        "health_excluded1": excluded1, "health_excluded2": excluded2,
+        "health_now": now, "health_eligible1": eligible1, "health_eligible2": eligible2,
+        "health_selected_eligible": selected_eligible,
+        "health_selected_serves": selected_serves,
+        "replica_chosen": chosen, "replica_observed": observed,
+        "replica_actual": actual, "limiter_budget": observed,
+        "limiter_capacity": actual, "limiter_admitted": sent, "sent": sent,
+    },
+).add_contract(
+    ControllerContract(
+        "A4: health evidence",
+        lambda s: And(
+            Implies(And(s["health_registered1"], s["health_ready1"],
+                        s["health_excluded1"] <= s["health_now"]),
+                    s["health_probe1"] == s["health_serves1"]),
+            Implies(And(s["health_registered2"], s["health_ready2"],
+                        s["health_excluded2"] <= s["health_now"]),
+                    s["health_probe2"] == s["health_serves2"]),
+        ),
+        lambda s: Implies(s["sent"] > 0, s["health_selected_eligible"]),
+        lambda s: Implies(s["sent"] > 0, s["health_selected_serves"]),
+    )
+)
+session.check_contracts(
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": unsat,
+     "A4: health evidence": sat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": unsat, "A3: quota observation": unsat,
+     "A4: health evidence": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": unsat,
+     "A4: health evidence": sat},
+)
+check_counterexample(
+    "LS4-1: probe succeeds while replica cannot serve",
+    [*session.constraints, registered1, ready1, probe1, ~serves1,
+     excluded1 <= now, previous["replica1_observed_budget"] > 0,
+     previous["offered"] > 0, previous["quota_actual"] > 0,
+     pool_free > 0, ~previous["cb_applied_open"]],
+    And(chosen == 1, sent > 0),
+    sat,
+    [registered1, ready1, probe1, serves1, previous["offered"]],
+)
+check_counterexample(
+    "LS4-2: failed probe hides a healthy replica",
+    [*session.constraints, registered2, ready2, ~probe2, serves2,
+     excluded2 <= now, ~eligible1,
+     previous["replica2_observed_budget"] > 0],
+    And(chosen == 0, sent == 0),
+    sat,
+    [registered2, ready2, probe2, serves2],
+)
+check_counterexample(
+    "LS4-3: unexpired exclusion hides recovery",
+    [*session.constraints, registered2, ready2, probe2, serves2,
+     excluded2 > now, ~eligible1,
+     previous["replica2_observed_budget"] > 0],
+    And(chosen == 0, sent == 0),
+    sat,
+    [now, excluded2],
+)
+check_counterexample(
+    "a removed replica is never selected",
+    [*session.constraints, ~registered1],
+    chosen == 1,
+    unsat,
+)
+contract = session.contracts[-1]
+check_counterexample(
+    "SC4 violation with accurate health evidence",
+    [*session.constraints, contract.assumption(session.state)],
+    Not(contract.safety_constraint(session.state)),
+    unsat,
+)
 ```
 
-Probeの結果とReplicaの実際の状態が食い違うと、受付可能なReplicaを除外したり、受付できないReplicaを候補に残したりします。登録済みで除外期限も過ぎたReplicaについて、Probeが現在の状態を正しく伝えれば候補と実際の状態が一致します。判定時刻と除外期限は変数です。
+| 問い | 結果と条件 |
+| --- | --- |
+| 古い、または実リクエストと異なるProbeで送信できない候補を選ぶか | SAT。実際に送信し、対象が処理できない条件を加えています。 |
+| Probe失敗や未終了の除外期間で復旧した候補を隠すか | それぞれSAT。もう一方にも有効な候補がない場合です。 |
+| Discoveryの登録がないReplicaを候補に選ぶか | UNSAT。登録状態が最新で選択前に適用されるモデルです。 |
+| A4が成立する場合にSC4を破るか | UNSAT。登録・Ready・期限・Probeの判定に使う値が正確に適用される範囲です。 |
+| 先行章の契約 | A0・A1・A3と各Guaranteeの違反はUNSAT。A2とSC2には、観測したReplica余力が実余力を超える反例が残ります。 |
 
-## 前章までの制御を含めたLean検証
-
-過去のProbe結果で回復したReplicaが候補に見えない場合と、更新した結果で候補に戻る条件を比較します。候補に残ったReplicaは登録済みであることを、LBに渡すリストの定義から確かめます。Probeが実要求に必要な処理能力を表すかは、この性質を使う前提です。
-
-:::details Leanで命題を確認する
-
-```lean
-import Reliability
-
-#check Reliability.TrafficControl.staleProbeCanHideRecovery
-#check Reliability.TrafficControl.entryMustStillBeRegistered
-```
-
-`verification` で `lake build` を実行すると、前章から引き継いだ性質と合わせて検査できます。
-
-:::
+Probe設定の誤りや観測の鮮度は制御器の外に置いています。第5章では、Panic Modeが異常と判定された候補を戻すことで、この章の候補選択のGuaranteeやSC4に何が起こるかを検査します。

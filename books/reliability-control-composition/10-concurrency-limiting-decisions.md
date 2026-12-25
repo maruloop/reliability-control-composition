@@ -6,13 +6,13 @@ title: "10-3 設計判断 — 容量の責務とpermitの寿命をそろえる"
 
 - 6 permitsに7件を通す規則は安全制約を満たしません。
 - completionまたはconfirmation後のreleaseだけが、実処理継続とのずれを減らします。
-- サービスごとにBFFの送信枠を分けると、サービスAへの呼び出しがサービスB向けの枠も占有することを防げます。
+- サービスごとにBFFの送信枠を分ける設計を検討します。第2節では、サービスAとサービスBのpoolの分離自体は検証していません。
 
 ## 単独で追える判断
 
 BFFが10 permits、サービスAが6 permits、共有DBが4 permitsなら、サービスA要求を10件受け付けてもDBへ同時に進めるのは4件までです。BFFがTimeoutでpermitを解放しても、サービスAの処理が終了確認前ならDBの実in-flightは減りません。permitの数値は証明済み定数ではなく、負荷試験で決める変数です。
 
-TrafficControlのLean抜粋は単一poolの取得上限とconfirmation後の解放だけを確認します。複数Replicaの合算、Cancellation到達、優先度別poolは追加モデルが必要です。
+第2節のZ3モデルは、BFF・サービスA・共有DBの空き枠とconfirmation後の解放を確認します。枠の原子的な取得、Cancellationの到達と優先度別poolは実装側でも確認が必要です。
 
 ## 採用する責務
 

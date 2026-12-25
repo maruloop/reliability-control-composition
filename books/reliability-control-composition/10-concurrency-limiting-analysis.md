@@ -8,26 +8,28 @@ STPAでBFFとサービスAのbulkhead、Deadline、Cancellationを合成しま�
 
 ## Loss、Hazard、安全制約
 
-L10-1はサービスAの過負荷で必須情報が遅れること、L10-2はサービスAの枠の占有により後続のクライアントまで集約結果を待たされることです。H10-1はpermitの二重取得・二重計上、H10-2は下位だけ解放して上位を保持する状態です。SC10-1は各in-flightを一つのpermitで数える、SC10-2はcompletionまたはconfirmation後に下位・上位の順で解放する、SC10-3はサービス別poolを分離する、です。
+L10-1はサービスAの過負荷で必須情報が遅れること、L10-2はサービスAの枠の占有により後続のクライアントまで集約結果を待たされることです。H10-1はpermitの二重取得・二重計上、H10-2は下位だけ解放して上位を保持する状態、H10-3は必要な枠に余力があるのに実行可能な要求が待ち続ける状態です。SC10-1は各in-flightを一つのpermitで数える、SC10-2はcompletionまたはconfirmation後に下位・上位の順で解放する、SC10-3はサービス別poolを分離する、SC10-4は必要な各poolに余力があれば対象の要求に取得機会を設ける、です。
 
 ## UCA（4つのガイドワード）
 
-| 制御器 | Process Model | Feedback | 権限の範囲 |
-|---|---|---|---|
-| BFF Bulkhead | pool別permit・待機数 | 取得・解放 | BFF入口の同時実行 |
-| Service A Bulkhead | 実in-flight・confirmation | 完了・Cancellation確認 | サービスA実行枠 |
-| DB Budget | 共有流量・Partition負荷 | DB処理時間・枯渇 | DB向け同時流量 |
-| Retry Controller | 元要求のpermit取得状態 | Timeout・再送結果 | 追加送信 |
+| 制御器 | 制御対象 | Process Model | Feedback | 権限の範囲 |
+|---|---|---|---|---|
+| BFF Bulkhead | BFFでのリクエスト受付 | pool別permit・待機数 | 取得・解放 | BFF入口の同時実行 |
+| Service A Bulkhead | サービスAでのリクエスト実行 | 実in-flight・confirmation | 完了・Cancellation確認 | サービスA実行枠 |
+| DB Budget | サービスAから共有DBへの処理 | 共有流量・Partition負荷 | DB処理時間・枯渇 | DB向け同時流量 |
+| Retry Controller | BFFからサービスAへの再送 | 元要求のpermit取得状態 | Timeout・再送結果 | 追加送信 |
 
 | 制御アクション | 提供しない | 提供する | 早すぎる・遅すぎる・順序が違う | 早く止めすぎる・長く適用しすぎる |
 |---|---|---|---|---|
-| permitを与える | 余力がある要求も待たせL10-2になります。 | 容量超過で与え、H10-1になります。 | 実処理開始前に複数層へ重複付与します。［H10-1］ | 取消不能な処理へ長く保持します。［H10-2］ |
+| permitを与える | 必要な各poolに余力がある要求にもpermitを与えません。［H10-3］ | 容量超過で与え、H10-1になります。 | 実処理開始前に複数層へ重複付与します。［H10-1］ | 取消不能な処理へ長く保持します。［H10-2］ |
 | permitを解放する | 後続要求が枯渇しH10-2になります。 | 二重解放で上限以上を許可します。［H10-1］ | completion・confirmation前に解放します。［H10-1］ | 下位だけを解放し、上位を保持します。［H10-2］ |
-| サービス別poolを選ぶ | サービスBの余力をサービスAが使えません。［L10-2］ | サービスC任意処理が必須A/Bのpoolを奪います。［H10-1］ | Deadline・優先度より先に共有poolを選びます。［H10-1］ | 障害後も同じpoolへ流し続けます。［H10-2］ |
+| サービス別poolを選ぶ | サービスA向けpoolに空きがあるのにサービスAへの送信が待ち続けます。［H10-3］ | サービスCの任意処理が必須のサービスAとサービスBのpoolを奪います。［H10-1］ | Deadline・優先度より先に共有poolを選びます。［H10-1］ | 障害後も同じpoolへ流し続けます。［H10-2］ |
 
 ## Loss Scenario
 
 LS10-1ではRetryが同じ要求のpermitを二重取得し、サービスAの6枠を越える。LS10-2ではBFFがTimeoutで上位permitを解放するが、サービスAの処理は続き、実in-flightと認識値がずれる。LS10-3ではサービスA permitだけを解放しBFF permitを保持するため、後続のリクエストがサービスA向けの送信枠を取得できなくなる。LS10-4では局所poolを合算せず、各Replicaの6 permitsが共有DBへ同時に流れる。
+
+SC10-4の進行保証には公平な待ち行列などの追加条件が必要です。以下のモデルはその進行保証を検証しません。
 
 ## permitの観測と取得を送信判断に合成する
 
@@ -192,6 +194,12 @@ check_counterexample(
     [*session.constraints, previous["cancellation_running"],
      confirmation_contract.assumption(session.state)],
     released < service_actual,
+    unsat,
+)
+check_counterexample(
+    "confirmed completion fails to release one occupied permit",
+    [service_actual > 0, confirmed],
+    released != service_actual - 1,
     unsat,
 )
 check_guarantee(

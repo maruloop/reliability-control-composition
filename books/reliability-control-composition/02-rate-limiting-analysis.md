@@ -108,12 +108,14 @@ Rate Limiterには、受付予算と実容量が不足する文脈で要求を�
 
 G2はローカルの予算に対する保証です。実処理能力の低下や、観測と受付の間に他の処理が枠を使う場合に、A2が成立するとは限りません。予算の確認と消費を原子的に行うことも別の条件です。
 
+次の実行例では、一度の受付の後、予算補充とCBの観測を入れ替えた二通りも別の短い遷移として確かめます。どちらも受付と判定は同じ局所規則で決まり、実行失敗はありません。
+
 以下は第1章から引き継いだ `session` に、サービスAの受付制御を追加します。第1章の成功・実行失敗件数と同じ記号を、サービスAが受け付けた処理の結果につなぎます。まず正常な拒否を失敗に数えるモデルを作り、A1の違反とH2-1を別々に検査します。その後、拒否理由を正確に受け取り、判定前に正常な拒否を除外する構成へ変更し、全契約を再検査します。
 
 `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 2` は、第1章からこのコードまでを順に実行します。
 
 ```python
-from z3 import And, Bool, BoolSort, Function, If, Int, IntSort, sat, unsat
+from z3 import And, Bool, BoolSort, Function, If, Int, IntSort, Or, sat, unsat
 
 from verification.z3_model import (
     ControllerContract, check_counterexample, check_guarantee, expect_result,
@@ -180,6 +182,67 @@ check_counterexample(
     [budget, physical_capacity, incoming, refusals, previous["offered"],
      previous["min_samples"], previous["failure_threshold"]],
 )
+cycle_budget = Int("c2_cycle_budget")
+cycle_offered = Int("c2_cycle_offered")
+cycle_next_demand = Int("c2_cycle_next_demand")
+cycle_minimum = Int("c2_cycle_minimum")
+cycle_threshold = Int("c2_cycle_threshold")
+cycle_admitted = If(cycle_offered < cycle_budget, cycle_offered, cycle_budget)
+cycle_refusals = cycle_offered - cycle_admitted
+cycle_conditions = [cycle_budget > 0, cycle_offered > cycle_budget,
+                    cycle_next_demand > 0, cycle_next_demand <= cycle_budget,
+                    cycle_minimum > 0, cycle_threshold > 0]
+
+
+def refill_cycle(state):
+    _, breaker_open = state
+    return cycle_budget, breaker_open
+
+
+def observe_cycle(state, classified_failures):
+    remaining, breaker_open = state
+    trip = And(cycle_offered >= cycle_minimum, classified_failures >= cycle_threshold)
+    return remaining, Or(breaker_open, trip)
+
+
+after_admission = (cycle_budget - cycle_admitted, False)
+refill_then_observe = observe_cycle(refill_cycle(after_admission), cycle_refusals)
+observe_then_refill = refill_cycle(observe_cycle(after_admission, cycle_refusals))
+reason_aware = observe_cycle(refill_cycle(after_admission), 0)
+refill_before_observe = And(refill_then_observe[1], refill_then_observe[0] > 0,
+                            cycle_next_demand <= refill_then_observe[0])
+observe_before_refill = And(observe_then_refill[1], observe_then_refill[0] > 0,
+                            cycle_next_demand <= observe_then_refill[0])
+check_counterexample(
+    "LS2-1: refill before status observation still leaves a processable request blocked",
+    cycle_conditions,
+    refill_before_observe,
+    sat,
+    [cycle_budget, cycle_offered, cycle_refusals, cycle_next_demand],
+)
+check_counterexample(
+    "LS2-2: refill after status observation still leaves a processable request blocked",
+    cycle_conditions,
+    observe_before_refill,
+    sat,
+    [cycle_budget, cycle_offered, cycle_refusals, cycle_next_demand],
+)
+check_counterexample(
+    "example: 150 of 250 normal refusals exceed a 50-percent threshold",
+    [*cycle_conditions, cycle_budget == 100, cycle_offered == 250,
+     cycle_next_demand == 100, cycle_minimum == 1, cycle_threshold == 126],
+    And(cycle_refusals == 150, 2 * cycle_refusals > cycle_offered,
+        refill_before_observe),
+    sat,
+    [cycle_budget, cycle_offered, cycle_refusals, cycle_next_demand],
+)
+check_counterexample(
+    "truthful refusal classification blocks a healthy replenished cycle",
+    cycle_conditions,
+    And(reason_aware[1], reason_aware[0] > 0),
+    unsat,
+)
+
 check_counterexample(
     "LS2-4: a locally valid budget exceeds reduced capacity",
     status_only.constraints,

@@ -14,6 +14,7 @@ STPAを使い、RetryがBFFの送信、サービスAの受付、CBの遮断に�
 | --- | --- | --- |
 | L6-1　再試行が処理能力を使い、ユーザーが結果を期限内に得られない。 | H6-1　元の要求と追加試行の合計が、BFFまたはサービスAの受付余力を超えている。 | SC6-1　入口で追加試行の予算と、送信する時刻を制御する。 |
 | L6-2　一回の操作で、ユーザーが意図した以上の更新が確定する。 | H6-2　最初の処理が成功している状態で、同じ非冪等な更新を再実行する。 | SC6-2　冪等な操作か、サービスAが同じ操作として重複排除できる試行だけを再送する。 |
+| L6-3　回復可能な失敗でも、ユーザーが結果を得られない。 | H6-3　再試行が安全に可能で期限と予算にも余裕があるのに、試行の機会が与えられない。 | SC6-3　安全な再試行の条件が揃う場合は、残りの期限内に試行する機会を設ける。 |
 
 ## 2. 制御構造
 
@@ -30,16 +31,18 @@ Retryの制御器は、完了結果、残り時間、元の要求と追加試行
 
 | ガイドワード | 次の試行を許可するアクション |
 | --- | --- |
-| 提供しない | 一時的な失敗から回復し、期限と予算に余裕がある要求へ再試行を許可しない。［L6-1につながる］ |
+| 提供しない | 一時的な失敗から回復し、期限と予算に余裕がある要求へ再試行を許可しない。［H6-3］ |
 | 提供する | 同じ更新が確定済みの可能性があるのに、重複排除できない再試行を許可する。［H6-2］ |
 | 早すぎる・遅すぎる・順序が違う | 複数の要求に同じ再送時刻を割り当て、同時に受付へ流入させる。［H6-1］ |
-| 早く止めすぎる・長く適用しすぎる | 一回の許可は送信開始時に適用する。複数回の追加送信を許す期間は、残予算と元の期限で制限する。［H6-1］ |
+| 早く止めすぎる・長く適用しすぎる | 安全な再試行を早く打ち切って回復の機会を失うか、残予算や元の期限を超えて再送を続ける。［H6-3、H6-1］ |
 
 ## 4. Loss Scenario
 
 1. LS6-1　クライアントは最初の試行とRetry一回でBFFを最大2回呼びます。BFFが毎回最大3試行できると、サービスAへは最大6試行になります。［H6-1 → L6-1］
 2. LS6-2　同時に失敗した2件が同じ100 msのBackoffを使うと、2件とも同じ時刻に再送されます。受付余力を超えた再送が同じ時点に重なると、再び拒否が返ります。［H6-1 → L6-1］
 3. LS6-3　更新が確定した後に応答が失われます。サービスAが同じ操作を識別できずに再送を受け付けると、ユーザーの操作が二重に確定します。［H6-2 → L6-2］
+
+SC6-3の進行保証には、空き枠の確保や処理時間などの追加条件が必要です。以下のモデルはその進行保証を検証しません。
 
 ## 5. Retryが受付側の前提を破るか
 
@@ -54,7 +57,10 @@ Retryの制御器は、完了結果、残り時間、元の要求と追加試行
 ```python
 from z3 import And, Bool, If, Implies, Int, Not, Or, sat, unsat
 
-from verification.z3_model import ControllerContract, check_counterexample, check_guarantee
+from verification.z3_model import (
+    ControllerContract, check_counterexample, check_guarantee,
+    check_invariant_base, check_invariant_step,
+)
 
 previous = session.state
 client_attempts, bff_attempts = Int("c6_client_attempts"), Int("c6_bff_attempts")
@@ -208,6 +214,41 @@ check_guarantee(
     And(start_tokens <= burst, spent <= start_tokens + rate * span),
     spent <= burst + rate * span,
 )
+
+tokens = Int("c6_bucket_tokens")
+cumulative_spent = Int("c6_bucket_cumulative_spent")
+cumulative_refill = Int("c6_bucket_cumulative_refill")
+refill_step, spend_step = Int("c6_bucket_refill_step"), Int("c6_bucket_spend_step")
+available_tokens = If(tokens + refill_step < burst, tokens + refill_step, burst)
+next_tokens = available_tokens - spend_step
+next_spent = cumulative_spent + spend_step
+next_refill = cumulative_refill + refill_step
+bucket_invariant = And(tokens >= 0, tokens <= burst, cumulative_spent >= 0,
+                       cumulative_refill >= 0, start_tokens >= 0, start_tokens <= burst,
+                       cumulative_spent + tokens <= start_tokens + cumulative_refill)
+next_bucket_invariant = And(next_tokens >= 0, next_tokens <= burst, next_spent >= 0,
+                            next_refill >= 0, start_tokens >= 0, start_tokens <= burst,
+                            next_spent + next_tokens <= start_tokens + next_refill)
+check_invariant_base(
+    "token bucket accounting invariant base",
+    [burst >= 0, start_tokens >= 0, start_tokens <= burst,
+     tokens == start_tokens, cumulative_spent == 0, cumulative_refill == 0],
+    bucket_invariant,
+)
+check_invariant_step(
+    "token bucket accounting invariant refill and spend step",
+    [burst >= 0, refill_step >= 0, spend_step >= 0, spend_step <= available_tokens],
+    bucket_invariant,
+    next_bucket_invariant,
+)
+check_guarantee(
+    "token bucket invariant and refill bound limit interval retries",
+    [burst >= 0, rate >= 0, span >= 0, tokens >= 0,
+     cumulative_spent >= 0, cumulative_refill >= 0, start_tokens >= 0],
+    And(start_tokens <= burst, cumulative_spent + tokens <= start_tokens + cumulative_refill,
+        cumulative_refill <= rate * span),
+    cumulative_spent <= burst + rate * span,
+)
 ```
 
 | 問い | 結果と条件 |
@@ -217,6 +258,6 @@ check_guarantee(
 | 確定済みの非冪等操作を重複排除なしで再送できるか | SAT。追加試行が実際の送信数を増やす場合です。 |
 | 予算と入口の残余枠を共有すれば入口を超えるか | UNSAT。追加前の送信を含めた同一の送信経路で上限を適用する場合です。 |
 | 冪等性も重複排除もない操作に再送を許可するか | UNSAT。実際の重複排除が契約どおり動作することはモデル外の前提です。 |
-| Token Bucketの期間中のRetry数 | 期間開始時のToken数がBurst以下で、消費が開始時のTokenと期間内の補充を超えない場合、`spent > burst + rate * span` はUNSATです。 |
+| Token Bucketの期間中のRetry数 | Tokenの補充と消費の基底・帰納ステップはUNSATです。期間中の補充が `rate * span` 以下なら、消費が `burst + rate * span` を超える場合もUNSATです。 |
 
-異なるJitter値は、この2件の再送時刻を分離します。多数のユーザーの再送数に決定的な上限を与えるものではありません。Tokenの計上を複数のBFFが共有する場合は、Tokenの取得と補充の原子性、上流でBudgetを回避するRetryがないことが必要です。時間を通じたToken Bucket実装の遷移はここでは検証していません。
+異なるJitter値は、この2件の再送時刻を分離します。多数のユーザーの再送数に決定的な上限を与えるものではありません。Tokenの計上を複数のBFFが共有する場合は、Tokenの取得と補充の原子性、上流でBudgetを回避するRetryがないことが必要です。Token Bucketの抽象遷移は検査していますが、複数のBFFでTokenを原子的に共有する実装や、すべてのRetryがこのBucketを通ることは検証していません。

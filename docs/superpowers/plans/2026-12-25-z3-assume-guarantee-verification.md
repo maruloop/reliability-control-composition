@@ -1,6 +1,6 @@
 # Z3 Assume-Guarantee Verification Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **Implementation status:** Completed inline on 2026-12-25; only the chapter-by-chapter remote push remains.
 
 **Goal:** Replace the Lean formal verification workflow with executable Z3Py checks that show whether each new reliability control breaks assumptions established by earlier controls across all 25 chapters.
 
@@ -69,14 +69,14 @@
 - Each page has one canonical Python code fence that imports the shared symbolic relations and performs that chapter's before/after composition queries.
 - The runner command for a page is `uv run --project verification python verification/run_chapters.py --chapter NN`.
 
-- [ ] Rewrite chapter 01 to model CB feedback, shared BFF capacity, delayed completion, OPEN gating, and recovery probes. Query for the capacity-exhaustion counterexample separately from the protected-send guarantee.
-- [ ] Rewrite chapter 02 to distinguish normal Rate Limiter refusal from execution failure. Query whether status-only feedback breaks the CB assumption, then verify the reason-aware feedback conditions and actual failures separately.
-- [ ] Rewrite chapter 03 to compose chapter 02's refusal classification with replica eligibility, per-replica budget, and shared quota. Check local refusal, stale candidates, global CB blocking, and quota exhaustion as separate cases.
-- [ ] Rewrite chapters 04–05 to check stale health observations, expiry/removal ordering, Panic Mode candidate inclusion, and the CB's independent veto.
-- [ ] Rewrite chapters 06–07 to check multiplicative retry layers, idempotency assumptions, epoch freshness, adaptive limits, and a shared attempt budget.
-- [ ] Rewrite chapters 08–09 to model timeout versus confirmed cancellation, outstanding execution, deadline propagation, and the remaining budget available to a new send or recovery probe.
-- [ ] Rewrite chapters 10–12 to compose concurrency permits, confirmed release, hedge/retry attempt budgets, and priority reservations against shared capacity.
-- [ ] For each completed page, run the single-chapter command and update the result table with the observed solver status, model assumptions, and any SAT assignment.
+- [x] Rewrite chapter 01 to model CB feedback, shared BFF capacity, delayed completion, OPEN gating, and recovery probes. Query for the capacity-exhaustion counterexample separately from the protected-send guarantee.
+- [x] Rewrite chapter 02 to distinguish normal Rate Limiter refusal from execution failure. Query whether status-only feedback breaks the CB assumption, then verify the reason-aware feedback conditions and actual failures separately.
+- [x] Rewrite chapter 03 to compose chapter 02's refusal classification with replica eligibility, per-replica budget, and shared quota. Check local refusal, stale candidates, global CB blocking, and quota exhaustion as separate cases.
+- [x] Rewrite chapters 04–05 to check stale health observations, expiry/removal ordering, Panic Mode candidate inclusion, and the CB's independent veto.
+- [x] Rewrite chapters 06–07 to check multiplicative retry layers, idempotency assumptions, epoch freshness, adaptive limits, and a shared attempt budget.
+- [x] Rewrite chapters 08–09 to model timeout versus confirmed cancellation, outstanding execution, deadline propagation, and the remaining budget available to a new send or recovery probe.
+- [x] Rewrite chapters 10–12 to compose concurrency permits, confirmed release, hedge/retry attempt budgets, and priority reservations against shared capacity.
+- [x] For each completed page, run the single-chapter command and update the result table with the observed solver status, model assumptions, and any SAT assignment.
 
 ### Task 3: Convert chapters 13–19 into executable response and cache checks
 
@@ -92,11 +92,11 @@
 **Interfaces:**
 - Each page uses shared response/cache relations from `verification/z3_model/components.py` and calls the same `contracts.py` query helpers.
 
-- [ ] Rewrite chapter 13 to prove that required fields cannot be absent from a successful partial response while optional fields may be absent; check inherited Deadline and CB contracts in the composed response.
-- [ ] Rewrite chapter 14 to distinguish failure-triggered fallback from healthy responses and check freshness using the origin's stored time and a symbolic maximum age.
-- [ ] Rewrite chapters 15–18 to model positive-cache expiration, multi-layer age accumulation, stale-if-error conditions, and shorter negative-cache TTLs without resetting source age.
-- [ ] Rewrite chapter 19 to model coalescing key/scope, waiter cancellation, and whether a shared leader request remains required by other users.
-- [ ] For each completed page, run its single-chapter command and update the solver-result table from the fresh command output.
+- [x] Rewrite chapter 13 to prove that required fields cannot be absent from a successful partial response while optional fields may be absent; check inherited Deadline and CB contracts in the composed response.
+- [x] Rewrite chapter 14 to distinguish failure-triggered fallback from healthy responses and check freshness using the origin's stored time and a symbolic maximum age.
+- [x] Rewrite chapters 15–18 to model positive-cache expiration, multi-layer age accumulation, stale-if-error conditions, and shorter negative-cache TTLs without resetting source age.
+- [x] Rewrite chapter 19 to model coalescing key/scope, waiter cancellation, and whether a shared leader request remains required by other users.
+- [x] For each completed page, run its single-chapter command and update the solver-result table from the fresh command output.
 
 ### Task 4: Convert chapters 20–25 into executable scaling and lifecycle checks
 
@@ -111,11 +111,11 @@
 **Interfaces:**
 - Each page composes its lifecycle controller with the prior traffic, response, and cache contracts through `verification/z3_model/components.py`.
 
-- [ ] Rewrite chapter 20 to distinguish latent demand from post-CB admitted load, verify the Autoscaler's demand assumption before and after CB composition, and separately check replica capacity and shared database quota.
-- [ ] Rewrite chapters 21–22 to check readiness conditions, startup dependency feedback, scale-in protection, and gradual new-replica traffic against shared capacity.
-- [ ] Rewrite chapter 23 with an explicit liveness/fairness or bounded-progress assumption and keep its claim separate from safety invariants.
-- [ ] Rewrite chapters 24–25 to check draining deadlines, confirmed in-flight completion, retry overlap, generation-specific refusal semantics, and old/new replica compatibility.
-- [ ] For each completed page, run its single-chapter command and update the solver-result table using the fresh output.
+- [x] Rewrite chapter 20 to distinguish latent demand from post-CB admitted load, verify the Autoscaler's demand assumption before and after CB composition, and separately check replica capacity and shared database quota.
+- [x] Rewrite chapters 21–22 to check readiness conditions, startup dependency feedback, scale-in protection, and gradual new-replica traffic against shared capacity.
+- [x] Rewrite chapter 23 with an explicit liveness/fairness or bounded-progress assumption and keep its claim separate from safety invariants.
+- [x] Rewrite chapters 24–25 to check draining deadlines, confirmed in-flight completion, retry overlap, generation-specific refusal semantics, and old/new replica compatibility.
+- [x] For each completed page, run its single-chapter command and update the solver-result table using the fresh output.
 
 ### Task 5: Update the book-wide Z3 guidance and remove the Lean workflow
 
@@ -134,10 +134,10 @@
 - Delete after replacement: `verification/Reliability.lean`
 - Delete after replacement: `verification/Reliability/*.lean`
 
-- [ ] Replace Lean/Lake instructions in the authoring rules, chapter outline, analysis guide, chapter plan, scenario notes, introduction, README, and affected decision pages with the Z3Py contract workflow and precise SAT/UNSAT interpretation.
-- [ ] Preserve external Lean articles only as historical references; remove claims that Lean is the active verification method.
-- [ ] Confirm every prior Lean property and module reference maps to a Z3 query before deleting any Lean file; then remove the obsolete Lean source and Lake configuration from `verification/`.
-- [ ] Search the repository for `lake build`, Lean code fences, and active Lean verification wording. Review each remaining match and keep only clearly labeled historical citations.
+- [x] Replace Lean/Lake instructions in the authoring rules, chapter outline, analysis guide, chapter plan, scenario notes, introduction, README, and affected decision pages with the Z3Py contract workflow and precise SAT/UNSAT interpretation.
+- [x] Preserve external Lean articles only as historical references; remove claims that Lean is the active verification method.
+- [x] Confirm every prior Lean property and module reference maps to a Z3 query before deleting any Lean file; then remove the obsolete Lean source and Lake configuration from `verification/`.
+- [x] Search the repository for `lake build`, Lean code fences, and active Lean verification wording. Review each remaining match and keep only clearly labeled historical citations.
 
 ### Task 6: Run the complete verification, review the changes, and push chapter by chapter
 
@@ -145,10 +145,10 @@
 - Review: all files changed in Tasks 1–5
 - Commit: one common verification/documentation change, then one commit per chapter
 
-- [ ] Run all 25 chapter examples with `uv run --project verification python verification/run_chapters.py`; require 25 chapters to execute and every expected SAT/UNSAT result to match.
-- [ ] Run `git diff --check`, confirm no unconverted Lean code blocks or active Lean instructions remain, and review that diagrams and chapter links still follow `AGENTS.md`.
-- [ ] Confirm the worktree contains only this approved migration and the current branch is `z3-assume-guarantee` based on `origin/main`.
-- [ ] Commit shared tooling and guidance with a `NO-ISSUE` title and the Codex co-author trailer. Commit each chapter's analysis and any chapter-specific decision wording in its own `NO-ISSUE` commit with the same trailer.
+- [x] Run all 25 chapter examples with `uv run --project verification python verification/run_chapters.py`; require 25 chapters to execute and every expected SAT/UNSAT result to match.
+- [x] Run `git diff --check`, confirm no unconverted Lean code blocks or active Lean instructions remain, and review that diagrams and chapter links still follow `AGENTS.md`.
+- [x] Confirm the worktree contains only this approved migration and the current branch is `z3-assume-guarantee` based on `origin/main`.
+- [x] Commit shared tooling and guidance with a `NO-ISSUE` title and the Codex co-author trailer. Commit each chapter's analysis and any chapter-specific decision wording in its own `NO-ISSUE` commit with the same trailer.
 - [ ] After the full run and diff review pass, push the feature branch to `origin` in fast-forward steps through the chapter commits, one chapter at a time. Never push to `main` or force-update a ref.
 
 ---

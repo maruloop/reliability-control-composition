@@ -3,7 +3,7 @@ title: "2-2 合成・分析・検証 — 局所仕様を守る二つの制御が
 ---
 
 :::message
-この節では、STAMPに基づく分析手法であるSTPAを使い、サービスAのRate LimiterとBFFのCircuit Breakerを組み合わせるときに必要な制御と安全制約を整理します。Leanによる形式検証で、モデル上の振る舞いを確かめます。
+この節では、STAMPに基づく分析手法であるSTPAを使い、サービスAのRate LimiterとBFFのCircuit Breakerを組み合わせるときに必要な制御と安全制約を整理します。Z3Pyによる形式検証で、モデル上の振る舞いを確かめます。
 
 分析と検証は専門的な内容です。実務に必要な制御や安全制約だけを把握したい方は、この節を飛ばして第3節へ進んでください。
 
@@ -97,92 +97,207 @@ Rate Limiterには、受付予算と実容量が不足する文脈で要求を�
 
    サービスAのRate Limiterは受付判断の前に、要求を拒否する適切な指示を出す。指示が受付を実行する処理に伝わるまでの遅延で、受付側は古い許可状態を使って処理を始め、容量を使い切る。［CA2-1 → H2-2 → L2-2］
 
-## 両方の制御が仕様どおりに動いてもハザードに至る
+## 前章のCBが置いた前提を調べる
 
-サービスAの受付予算と需要、CBが判定に必要とする件数と失敗率の閾値を変数にします。前の周期に予算を上回る需要があり、受け付けた要求はすべて成功し、超過した要求は正常な `503` で拒否されたとします。次の周期には予算が補充され、処理できる需要が残っています。
+第1章のCBは、対象期間の正常な完了と実行失敗を区別した観測が届くことをAssumption A1に置きました。サービスAがRate Limiterを加えると、受付時の正常な拒否も `503` になり、初期CBがそのまま失敗に数える場合があります。この章では、サービスAの受付判断、応答の分類、BFFの遮断判断をつないでA1を再検査します。
 
-- Rate Limiterの局所仕様では、需要と受付予算の小さいほうを受け付け、残りを拒否します。
-- CBの局所仕様では、CLOSEDのときに、観測件数と失敗率の条件の両方を満たすと、対応するサービスへの通常の送信を遮断します。初期CBは正常な `503` も失敗に数えます。
-- Leanでは、前の周期の完了結果から初期CBの遮断条件が成り立つことを導きます。両方が局所仕様を守る一方で、サービスAに受付余力が戻り需要もあるのに、BFFがサービスAへの送信を遮断するH2-1に到達します。
-
-たとえば、一周期に届いた250件のうち100件が成功し、150件が正常に拒否されたとします。初期CBが20件以上の観測と50%以上の失敗率を条件とするなら、集計された失敗率は60%なので、予算の補充後に前の周期の結果が届いてもOPENになります。
-
-:::details Leanで局所仕様とハザードを同じ命題にする
-
-`verification` に次のコードを保存し、`lake env lean Chapter2.lean` で実行できます。失敗率の比較は分母を払って整数の不等式で書いています。
-
-```lean
-import Reliability.RateLimit
-
-open Reliability.RateLimit
-
-example (rule : Reliability.CircuitBreaker.TripRule) (budget offered nextDemand : Nat)
-    (positiveBudget : 0 < budget) (overload : budget < offered)
-    (requested : 0 < nextDemand) (enoughSamples : rule.minimumSamples ≤ offered)
-    (thresholdReached : offered * rule.numerator ≤ (offered - budget) * rule.denominator) :
-    let outcomes := admit budget offered 0
-    let replenished := refill budget (afterAdmission budget outcomes)
-    let evaluated := observe rule outcomes.statusOnly replenished
-    respectsBudget budget offered outcomes ∧
-      (evaluated.gate.dispatchMode = .open ↔ rule.met outcomes.statusOnly.samples) ∧
-      overbroadBlock evaluated nextDemand :=
-  independentControlsReachHazard rule budget offered nextDemand
-    positiveBudget overload requested enoughSamples thresholdReached
-```
-
-`respectsBudget` はRate Limiterの局所仕様です。次の項は、CLOSEDから出発したCBの遮断判断が、観測値と設定した条件に従っていることを表します。`overbroadBlock` は、サービスAに余力と需要があるのに遮断されるという合成後のハザードです。
-
-:::
-
-## 拒否理由をCBのフィードバックに加える
-
-次の二つの状況では、CBが数える成功件数と5xx件数が同じです。受け付けた処理が失敗したときにも `503` を返すなら、個々のHTTPステータスも一致し得ます。
-
-| CBの観測 | システムで実際に起きていること | この比較で必要な行動 |
+| 制御器 | 前提 | 保証と安全制約 |
 | --- | --- | --- |
-| 成功100件、失敗150件 | サービスAの障害により、送信を続けるとBFFの共有枠まで枯渇する。 | サービスAへの新しい呼び出しを遮断する。 |
-| 成功100件、失敗150件 | サービスAが受付上限を守って拒否した。現在は受付余力があり、処理できる要求がある。 | サービスAへの新しい呼び出しを許可する。 |
+| BFFのCB | A1：対象期間の観測件数と実行失敗件数が実際の完了結果に一致する。 | G1：その結果の閾値判定に従って遮断する。SC1：OPENの適用中は通常送信を始めない。 |
+| サービスAのRate Limiter | A2：受付周期の残予算が、同じ時点の実処理能力以内である。 | G2：受付件数は予算を超えない。SC2：受付件数は実処理能力を超えない。 |
 
-Leanでは、件数を変数にして、初期CBが受け取る観測が二つの状況で一致することを示しました。同じ観測から一つの行動を選ぶ方針で、両方に必要な行動を返すことはできません。送信を続けるとBFFの共有枠が枯渇するという条件は、ここでは必要な行動を定めるために置いています。
+G2はローカルの予算に対する保証です。実処理能力の低下や、観測と受付の間に他の処理が枠を使う場合に、A2が成立するとは限りません。予算の確認と消費を原子的に行うことも別の条件です。
 
-サービスAが同じ呼び出しの応答に拒否理由を付け、CBが判定前に「サービスAのRate Limiterが受付時に拒否した」と確認できるようにします。その応答をCBの失敗率の集計から外します。Leanで確かめた条件と結果は次のとおりです。
+以下は第1章から引き継いだ `session` に、サービスAの受付制御を追加します。第1章の成功・実行失敗件数と同じ記号を、サービスAが受け付けた処理の結果につなぎます。まず正常な拒否を失敗に数えるモデルを作り、A1の違反とH2-1を別々に検査します。その後、拒否理由を正確に受け取り、判定前に正常な拒否を除外する構成へ変更し、全契約を再検査します。
 
-- 拒否理由が同じサービスと観測窓の応答に正しく対応し、受付後の失敗を隠さないとします。その窓に受付後の失敗がなく、CBがCLOSEDから判断する場合、同じ需要と受付予算でもH2-1に至る新たな遮断を開始しません。
-- 拒否を除外した後の完了結果が、最小観測件数と失敗率の条件をともに満たせば、CBはOPENになります。たとえば受付後の100件のうち60件が失敗した場合です。
-- 拒否理由は、過去の受付判断の結果です。今どれだけ追加の要求を処理できるかを知るには、受付余力やその観測時点も扱う必要があります。
+`mise exec -- uv run --project verification python verification/run_chapters.py --chapter 2` は、第1章からこのコードまでを順に実行します。
 
-:::details Leanで理由を追加した場合を確かめる
+```python
+from z3 import And, Bool, BoolSort, Function, If, Int, IntSort, sat, unsat
 
-```lean
-import Reliability.RateLimit
+from verification.z3_model import (
+    ControllerContract, check_counterexample, check_guarantee, expect_result,
+)
 
-open Reliability.RateLimit
+previous = session.state
+budget = Int("c2_budget")
+physical_capacity = Int("c2_physical_capacity")
+incoming = Int("c2_incoming")
+admitted = If(incoming < budget, incoming, budget)
+refusals = incoming - admitted
+status_samples = previous["actual_samples"] + refusals
+status_failures = previous["actual_failures"] + refusals
+status_trip = And(
+    status_samples >= previous["min_samples"],
+    status_failures >= previous["failure_threshold"],
+)
+status_sent = If(status_trip, 0, previous["offered"])
 
-example (rule : Reliability.CircuitBreaker.TripRule) (budget offered nextDemand : Nat) :
-    let outcomes := admit budget offered 0
-    let replenished := refill budget (afterAdmission budget outcomes)
-    ¬ overbroadBlock (observe rule outcomes.withReasons replenished) nextDemand :=
-  verifiedReasonsPreventSameHazard rule budget offered nextDemand
+status_only = session.extend(
+    "chapter 2: status-only refusal feedback",
+    [budget > 0, physical_capacity >= 0, incoming >= 0,
+     previous["actual_samples"] == admitted],
+    {
+        "limiter_budget": budget,
+        "limiter_capacity": physical_capacity,
+        "limiter_incoming": incoming,
+        "limiter_admitted": admitted,
+        "limiter_refusals": refusals,
+        "observed_samples": status_samples,
+        "observed_failures": status_failures,
+        "cb_open": status_trip,
+        "cb_applied_open": status_trip,
+        "sent": status_sent,
+    },
+).add_contract(
+    ControllerContract(
+        "A2: admission budget",
+        lambda s: s["limiter_budget"] <= s["limiter_capacity"],
+        lambda s: s["limiter_admitted"] <= s["limiter_budget"],
+        lambda s: s["limiter_admitted"] <= s["limiter_capacity"],
+    )
+)
+status_only.check_contracts(
+    {"A1: CB feedback": sat, "A2: admission budget": sat},
+    {"A1: CB feedback": unsat, "A2: admission budget": unsat},
+    {"A1: CB feedback": unsat, "A2: admission budget": sat},
+)
+check_counterexample(
+    "H2-1: normal refusals block a processable request",
+    [*status_only.constraints, previous["actual_failures"] == 0,
+     physical_capacity >= budget, previous["offered"] > 0,
+     previous["offered"] <= budget],
+    And(refusals > 0, status_trip, status_sent == 0),
+    sat,
+    [budget, physical_capacity, incoming, refusals, previous["offered"],
+     previous["min_samples"], previous["failure_threshold"]],
+)
+check_counterexample(
+    "LS2-4: a locally valid budget exceeds reduced capacity",
+    status_only.constraints,
+    admitted > physical_capacity,
+    sat,
+    [budget, incoming, physical_capacity],
+)
+
+processing = Int("c2_processing")
+current_capacity = Int("c2_current_capacity")
+actual_budget = Int("c2_actual_budget")
+cached_budget = Int("c2_cached_budget")
+requested_refusal = cached_budget == 0
+applied_refusal = Bool("c2_applied_refusal")
+next_processing = If(applied_refusal, processing, processing + 1)
+admission_state = [current_capacity > 0, processing >= 0,
+                   processing <= current_capacity, actual_budget >= 0,
+                   cached_budget >= 0]
+check_counterexample(
+    "LS2-5: stale positive budget admits beyond capacity",
+    [*admission_state, processing == current_capacity,
+     actual_budget == 0, cached_budget > 0,
+     applied_refusal == requested_refusal],
+    next_processing > current_capacity,
+    sat,
+    [processing, current_capacity, actual_budget, cached_budget],
+)
+check_counterexample(
+    "LS2-5: stale zero budget rejects despite available capacity",
+    [*admission_state, processing < current_capacity,
+     actual_budget > 0, cached_budget == 0,
+     applied_refusal == requested_refusal],
+    applied_refusal,
+    sat,
+    [processing, current_capacity, actual_budget, cached_budget],
+)
+check_counterexample(
+    "LS2-6: a request arrives before refusal is decided",
+    [*admission_state, processing == current_capacity,
+     actual_budget == 0, ~applied_refusal],
+    next_processing > current_capacity,
+    sat,
+    [processing, current_capacity, actual_budget],
+)
+check_counterexample(
+    "LS2-7: refusal is decided but not applied",
+    [*admission_state, processing == current_capacity,
+     actual_budget == 0, cached_budget == 0, ~applied_refusal],
+    And(requested_refusal, next_processing > current_capacity),
+    sat,
+    [processing, current_capacity, cached_budget],
+)
+atomic_processing = If(actual_budget > 0, processing + 1, processing)
+atomic_budget = If(actual_budget > 0, actual_budget - 1, actual_budget)
+check_guarantee(
+    "atomic admission preserves processing plus remaining budget",
+    admission_state,
+    processing + actual_budget <= current_capacity,
+    atomic_processing + atomic_budget <= current_capacity,
+)
+
+choose = Function("c2_status_only_decision", IntSort(), IntSort(), BoolSort())
+successes_refusal = Int("c2_successes_refusal")
+successes_failure = Int("c2_successes_failure")
+errors_refusal = Int("c2_errors_refusal")
+errors_failure = Int("c2_errors_failure")
+expect_result(
+    "identical status counts cannot demand different deterministic decisions",
+    [successes_refusal >= 0, errors_refusal > 0,
+     successes_refusal == successes_failure, errors_refusal == errors_failure,
+     ~choose(successes_refusal, errors_refusal),
+     choose(successes_failure, errors_failure)],
+    unsat,
+)
+
+reason_samples = previous["actual_samples"]
+reason_failures = previous["actual_failures"]
+reason_trip = And(
+    reason_samples >= previous["min_samples"],
+    reason_failures >= previous["failure_threshold"],
+)
+session = status_only.extend(
+    "chapter 2: correctly classified refusal feedback",
+    [],
+    {
+        "observed_samples": reason_samples,
+        "observed_failures": reason_failures,
+        "cb_open": reason_trip,
+        "cb_applied_open": reason_trip,
+        "sent": If(reason_trip, 0, previous["offered"]),
+    },
+)
+session.check_contracts(
+    {"A1: CB feedback": unsat, "A2: admission budget": sat},
+    {"A1: CB feedback": unsat, "A2: admission budget": unsat},
+    {"A1: CB feedback": unsat, "A2: admission budget": sat},
+)
+check_counterexample(
+    "H2-1 after accurate classification",
+    [*session.constraints, previous["actual_failures"] == 0,
+     physical_capacity >= budget, previous["offered"] > 0,
+     previous["offered"] <= budget],
+    And(refusals > 0, session.state["cb_open"]),
+    unsat,
+)
+check_counterexample(
+    "real failures meeting both thresholds do not trip the CB",
+    [*session.constraints,
+     previous["actual_samples"] >= previous["min_samples"],
+     previous["actual_failures"] >= previous["failure_threshold"]],
+    ~session.state["cb_open"],
+    unsat,
+)
 ```
 
-実際の理由コードをこのモデルに対応づける条件は、`Feedback.matches` に記述しています。`refusalReasonPreventsHazard` と `actualFailuresStillTrip` は、その条件を明示して証明します。
+| 問い | 結果 | 解釈 |
+| --- | --- | --- |
+| ステータスだけを分類したときA1を破れるか | SAT | サービスAの正常な拒否がCBの観測を変えます。 |
+| そのときH2-1も起きるか | SAT | 受付余力と需要があるのに、正常な拒否を数えたCBがOPENになる割当てがあります。 |
+| 同じ成功・5xx件数だけから、障害と正常な拒否に違う判断を要求できるか | UNSAT | 決定的な同一の判定関数に、同じ入力で相反する出力を要求することはできません。 |
+| 正確な拒否理由を使う構成でA1は破れるか | UNSAT | このモデルでは理由が正しく判定前に届き、対応する正常な拒否だけを除外しています。 |
+| 正確な拒否理由を使ったとき、正常な拒否だけでH2-1が生じるか | UNSAT | 実行失敗がないという条件を含みます。受付後の実際の失敗は引き続き数えます。 |
+| A2とSC2は維持されるか | どちらもSAT | 設定予算が実処理能力を上回る場合に、それぞれの違反があり得ます。G2はA2の下でUNSATです。 |
+| LS2-4〜LS2-7の不足・遅延は起こり得るか | それぞれSAT | 予算と実容量のずれ、古い予算、拒否の判断前・適用前に到着した要求を個別に扱います。 |
+| 予算を原子的に消費する受付で上限を守れるか | UNSAT | 受付前に「処理中の数＋残予算」が実容量以下で、容量が受付中に変わらない条件です。 |
 
-:::
+前提の違反とハザードは異なります。A1の違反が見つかっても、それだけではCBが実際に遮断したとは言えません。H2-1の問い合わせには、処理能力、需要、閾値とCBの判断を別に加えています。逆に、理由の分類を直しただけではA2やSC2を保証できません。
 
-## ほかのLoss Scenarioも状態遷移で確かめる
-
-受付の判断、予算の観測、判断の適用を別のイベントにすると、集計や適用の遅れをそれぞれ追えます。BFFのCBを第1章のモデルから引き継ぎ、サービスAの受付予算と実処理能力はそれぞれ変数にします。
-
-| Loss Scenario | Leanで確認したこと |
-| --- | --- |
-| LS2-1 | 受付予算が先に補充されても、過去の503を数えるCBが処理可能な呼び出しまで遮断する。 |
-| LS2-2 | CBが先にOPENになる順序でも、受付予算の補充後に遮断が残る。 |
-| LS2-3 | 現在の需要が新しい受付予算内に収まっていても、遅れて届いた以前の結果で遮断を始める。 |
-| LS2-4 | 実処理能力だけが下がると、設定した受付予算を守っていても実処理能力を超える。 |
-| LS2-5 | 受付予算の観測が古い場合、超過受付と、予算の補充後の不要な拒否の両方が起こる。 |
-| LS2-6 | 拒否を判断する前に受付が始まると、実処理能力を超える。 |
-| LS2-7 | 拒否の判断が先でも、適用の前に受付が始まると、実処理能力を超える。 |
-
-`verification/Reliability/RateLimit.lean` に遷移と証明を置いています。`verification` で `lake build` を実行すると、拒否理由を使った送信判断、CBがOPENの間の遮断、実処理能力に収まる受付予算を受付時に原子的に更新する場合の上限を検査できます。
-
-安全制約をモデルにし、反例をもとに状態や遷移を見直す進め方は、退会案内を送るバッチ処理の連載にも例があります。[安全制約の記述](https://zenn.dev/kokeshim0chi/articles/lean-safety-constraint-build-error) · [割り込みによる反例](https://zenn.dev/kokeshim0chi/articles/lean-tla-async-batch-hazard) · [モデルの詳細化と再検証](https://zenn.dev/kokeshim0chi/articles/lean-refined-model-proof)
+このモデルは、ある受付周期の件数と次の周期の一回のCB判定を表します。観測の遅延、複数の受付処理の割り込み、理由コードの配送や改ざんの防止はモデル外です。理由の正確性と対象期間の対応は、実装と運用で確認する前提として残ります。

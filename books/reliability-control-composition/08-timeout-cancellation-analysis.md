@@ -8,7 +8,7 @@ STPAでBFFのTimeout、Cancellation request、サービスAのapplicationとconf
 
 ## Loss、Hazard、安全制約
 
-L8-1はサービスAとサービスBの情報を期限内に得られないこと、L8-2は遅い処理がサービスAの容量を枯渇させることです。H8-1はBFFがTimeout後に処理終了と誤認する状態、H8-2はRetryと旧処理が重なる状態です。SC8-1は待機終了と実処理終了を別イベントにする、SC8-2はCancellation confirmation前のRetry数を制限する、SC8-3はAdmission拒否を実行失敗に分類しない、です。
+L8-1はサービスAとサービスBの情報を期限内に得られないこと、L8-2は遅い処理がサービスAの容量を枯渇させることです。H8-1はBFFがTimeout後に処理終了と誤認する状態、H8-2はRetryと旧処理が重なる状態、H8-3は安全に再試行できる条件が揃っても試行の機会がない状態です。SC8-1は待機終了と実処理終了を別イベントにする、SC8-2はCancellation confirmation前のRetry数を制限する、SC8-3はAdmission拒否を実行失敗に分類しない、SC8-4は確認・期限・予算などの条件が揃えば安全な再試行の機会を設ける、です。
 
 ## 制御構造とUCA
 
@@ -23,11 +23,13 @@ L8-1はサービスAとサービスBの情報を期限内に得られないこ�
 |---|---|---|---|---|
 | BFFがTimeoutする | 共有枠を待機が占有し、サービスB必須の要求も遅れます。［H8-2］ | 必須情報を得る前に失敗として返し、L8-1になります。［H8-1］ | 返却期限後まで待つ、または予算前に閉じます。［H8-1］ | 短い一時遅延で全要求を打ち切り続けます。［H8-1］ |
 | BFFがCancellationを送る | サービスAの実処理が残り、H8-2になります。［H8-2］ | 別Request IDへ送ると正常処理を停止します。［H8-1］ | workerへ届く前にRetryを開始します。［H8-2］ | confirmation後も取消状態を保持します。［H8-1］ |
-| Retryを開始する | 一時的失敗を吸収できずL8-1になります。 | confirmation前に開始すると旧処理と重なります。［H8-2］ | 元DeadlineまたはBackoff前に再送します。［H8-2］ | Budget消費後も再送を続けます。［H8-2］ |
+| Retryを開始する | 確認済みで期限と予算にも余裕があるのに再試行せず、回復の機会を失います。［H8-3］ | confirmation前に開始すると旧処理と重なります。［H8-2］ | 元DeadlineまたはBackoff前に再送します。［H8-2］ | Budget消費後も再送を続けます。［H8-2］ |
 
 ## Loss Scenario
 
 LS8-1ではBFFが100 msでTimeoutし、Cancellation requestがサービスAのworkerへ届かない。BFFはスロットを解放してRetryを送り、旧処理と新処理が同じKeyを更新する。LS8-2ではrequestは届くがapplicationがキャンセルフラグを確認せず、confirmationが返らない。LS8-3ではTimeoutを5xxとしてCBへ渡し、健全なサービスAを遮断する。LS8-4ではRetryが先行処理のconfirmationを待たず、サービスAのin-flight上限を超える。
+
+SC8-4の進行保証には空き枠や処理時間の条件が必要で、以下のモデルでは検証しません。
 
 ## Cancellationの確認をRetryと合成する
 

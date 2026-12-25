@@ -3,7 +3,7 @@ title: "20-2 合成・分析・検証 — CBが隠す需要とCold Cache"
 ---
 
 :::message
-この節ではSTPAで、BFFのCB、サービスAのRate Limiter、Autoscaler、LB、キャッシュの相互作用を分析します。Leanで局所仕様を守ったScale Inが復旧時の容量を不足させる条件と、共有DBの残余予算を送信判断に使う効果を確かめます。
+この節ではSTPAで、BFFのCB、サービスAのRate Limiter、Autoscaler、LB、キャッシュの相互作用を分析します。Z3PyでAutoscalerの需要に関する前提がCBやRate Limiterによって破れるか、またCold Cacheが共有DB予算を破るかを検証します。分析・検証の手順は専門的な内容です。
 
 設計上の結論から読むこともできます。[20-3 設計判断へ進む](./20-autoscaling-decisions)
 :::
@@ -20,7 +20,19 @@ title: "20-2 合成・分析・検証 — CBが隠す需要とCold Cache"
 
 ## 2. 制御構造を描く
 
-TODO CBの遮断で変わるAutoscalerの需要観測と、Local Cacheの状態で変わる共有DB負荷を、一つの制御構造図に描く。
+```mermaid
+graph LR
+  U[Users] -->|Demand| C[BFF Circuit Breaker]
+  C -->|Allowed requests| R[Service A Admission]
+  R -->|Accepted flow| P[Service A Replicas]
+  P -->|CPU feedback| A[Autoscaler]
+  U -->|Upstream demand| A
+  A -->|Desired replicas| W[Workload Controller]
+  W -->|Ready replicas| P
+  P -->|Cache misses| D[Shared Database]
+  D -->|Remaining quota| L[Load Balancer]
+  L -->|Traffic allocation| P
+```
 
 | 制御器 | 制御対象とアクション | フィードバック | プロセスモデル |
 | --- | --- | --- | --- |
@@ -70,24 +82,270 @@ CBとRate Limiterが流入を抑えると、サービスAで観測できる「�
 
 5. LS20-5　CBの復旧試行と受付余力の観測に使う範囲が合わないと、サービスAに必要な容量が戻っても通常送信を再開できない。［UCA20-8 → H20-3 → L20-1］
 
-## 5. 前の制御を含むモデルをLeanで確かめる
+## 5. CBとAutoscalerの前提を合成する
 
-`Autoscaling.Demand` では、同じ計測期間と対象について、受け付けた初回試行、CBで止めた初回試行、受付で拒否された初回試行を別の件数とします。各要求を一度数える前提で、三つの合計を元の需要として扱います。実装で入口の需要を直接数える場合は、その値に拒否件数を足すと二重計上になります。
+第19章までの送信案をサービスAへの実流入とし、同じ期間・同じ試行集合について潜在需要、CBで遮断された件数、Admissionで拒否された件数、その他の未到達件数に分けます。ここで数えるのは試行です。初回要求数を別途集計するときはRetryやHedgeを重複して加算しないことが必要です。
 
-- 受付がゼロの期間が続くと、受付後の件数を使うAutoscalerは、最小台数より多く稼働している条件で台数を減らします。元の需要がその処理能力を超える条件で、需要を観測できるAutoscalerは台数を減らしません。
-- 旧Replica群も新Replica群も、それぞれが共有DBの容量以内である一方、二つの負荷の和は容量を上回り得ます。
-- 共有DBに残っている枠を一件あたりのDB処理の上限で割ると、追加で開始できる呼び出し数の上限になります。その残り枠を送信案に反映し、後続の制御でも上限を維持すれば、既存作業と新規送信に必要なDB処理の合計を抑えられます。
+一回のScale Inで減る容量と、その後に残る容量を変数にします。残る容量が削除するReplica一台分以上という条件は、Scale In前に少なくとも二台分の容量があるという抽象化です。低CPUは「実流入の二倍が現在の容量未満」とします。CPUが流入に比例し、同じ単位・同じ期間で測れる単純なモデルです。
 
-:::details Leanで使う命題
+A20aは「低CPUならScale In後も潜在需要を処理できる」という従来のCPU代理指標の前提です。G20aは低CPUの場合だけScale Inを選ぶこと、SC20aはScale In後の容量が潜在需要以上であることです。需要を入口で別途観測する制御のA20bは、その観測が実際の需要と一致することです。G20bは観測した需要がScale In後の容量に収まる場合だけ縮小すること、SC20bも実際の需要を処理できる容量を保つことです。
 
-```lean
-import Reliability.Autoscaling
+さらに、新ReplicaのLocal Cacheが冷えている間は、新しい要求一件が共有DB処理を最大一件使うとします。新旧の送信が同じ空き枠を独立に取る場合と、先行送信後の残余枠から予約する場合を比較します。各共有枠は同じ時間窓の同じ単位に正規化した集計値です。
 
-#check Reliability.Autoscaling.localScaleInCanLeaveInsufficientCapacity
-#check Reliability.Autoscaling.offeredDemandPreventsScaleIn
-#check Reliability.Autoscaling.databaseBudgetSurvives
+次のコードは `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 20` で第1章から累積して実行します。
+
+```python
+from z3 import And, Bool, BoolSort, Function, If, Implies, Int, IntSort, Not, Or, sat, unsat
+
+from verification.z3_model import ControllerContract, check_counterexample
+
+previous = session.state
+demand, observed_demand = Int("c20_demand"), Int("c20_observed_demand")
+blocked, rejected, other_held = Int("c20_blocked"), Int("c20_rejected"), Int("c20_other_held")
+per_replica = Int("c20_capacity_per_removed_replica")
+capacity_after = Int("c20_capacity_after_scale_in")
+capacity_before = capacity_after + per_replica
+flow = previous["sent"]
+low_cpu = 2 * flow < capacity_before
+new_ready, new_cache_warm = Bool("c20_new_ready"), Bool("c20_new_cache_warm")
+new_demand = Int("c20_new_replica_demand")
+new_requested = If(And(new_ready, Not(new_cache_warm)), new_demand, 0)
+
+
+def minimum(left, right):
+    return If(left < right, left, right)
+
+
+def allocate(amount, reserve_existing):
+    existing = flow if reserve_existing else 0
+    bounds = (previous["pool_capacity"] - previous["pool_occupied"] - existing,
+              previous["permit_bff_limit"] - previous["permit_bff_actual"] - existing,
+              previous["permit_service_limit"] - previous["permit_service_actual"] - existing,
+              previous["permit_db_limit"] - previous["permit_db_actual"] - existing,
+              previous["quota_actual"] - existing)
+    for bound in bounds:
+        amount = minimum(amount, bound)
+    return amount
+
+
+def connect(scale_down, new_db, atomic):
+    bff_used = previous["permit_bff_actual"] + new_db
+    service_used = previous["permit_service_actual"] + new_db
+    db_used = previous["permit_db_actual"] + new_db
+    quota_left = previous["quota_actual"] - new_db
+    return {
+        "scale_demand": demand, "scale_observed_demand": observed_demand,
+        "scale_flow": flow, "scale_blocked": blocked, "scale_rejected": rejected,
+        "scale_other_held": other_held, "scale_per_replica": per_replica,
+        "scale_capacity_before": capacity_before, "scale_capacity_after": capacity_after,
+        "scale_low_cpu": low_cpu, "scale_down": scale_down,
+        "scale_post_capacity": If(scale_down, capacity_after, capacity_before),
+        "scale_new_db": new_db, "scale_new_ready": new_ready,
+        "scale_new_cache_warm": new_cache_warm,
+        "pool_occupied": previous["pool_occupied"] + new_db,
+        "permit_bff_actual": bff_used, "permit_service_actual": service_used,
+        "permit_db_actual": db_used,
+        "permit_bff_observed": bff_used if atomic else previous["permit_bff_observed"],
+        "permit_service_observed": service_used if atomic else previous["permit_service_observed"],
+        "permit_db_observed": db_used if atomic else previous["permit_db_observed"],
+        "quota_actual": quota_left,
+        "quota_observed": quota_left if atomic else previous["quota_observed"],
+    }
+
+
+naive_db = allocate(new_requested, False)
+naive = session.extend(
+    "chapter 20: CPU-only scale-in and independent cold-cache load",
+    [demand >= flow, observed_demand >= 0, per_replica > 0,
+     capacity_after >= per_replica, demand <= capacity_before,
+     blocked >= 0, rejected >= 0, other_held >= 0,
+     demand == flow + blocked + rejected + other_held,
+     blocked == If(previous["cb_applied_open"], demand, 0),
+     rejected <= previous["limiter_refusals"], new_demand >= 0],
+    connect(low_cpu, naive_db, False),
+).add_contract(
+    ControllerContract(
+        "A20a: CPU demand proxy",
+        lambda s: Implies(s["scale_low_cpu"], s["scale_demand"] <= s["scale_capacity_after"]),
+        lambda s: Implies(s["scale_down"], s["scale_low_cpu"]),
+        lambda s: s["scale_demand"] <= s["scale_post_capacity"],
+    )
+).add_contract(
+    ControllerContract(
+        "A20b: upstream demand observation",
+        lambda s: s["scale_observed_demand"] == s["scale_demand"],
+        lambda s: Implies(s["scale_down"],
+                          s["scale_observed_demand"] <= s["scale_capacity_after"]),
+        lambda s: s["scale_demand"] <= s["scale_post_capacity"],
+    )
+)
+naive.check_contracts(
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": sat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": sat,
+     "A6: retry replay safety": sat, "A7: throttle feedback": sat,
+     "A8: cancellation confirmation": sat, "A9: deadline observation and estimate": sat,
+     "A10: permit accounting": sat, "A11: hedge failure-domain observation": sat,
+     "A12: priority capacity observation": sat, "A13: response result observation": sat,
+     "A14: fallback metadata and failure observation": sat, "A15: cache metadata observation": sat,
+     "A16: layered origin observation": sat, "A17: stale metadata and failure observation": sat,
+     "A18: negative result and invalidation observation": sat,
+     "A19: coalescing registry and waiter observation": sat,
+     "A20a: CPU demand proxy": sat, "A20b: upstream demand observation": sat},
+    {"A0: BFF pool capacity": sat, "A1: CB feedback": unsat,
+     "A2: admission budget": unsat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": unsat,
+     "A6: retry replay safety": unsat, "A7: throttle feedback": unsat,
+     "A8: cancellation confirmation": unsat, "A9: deadline observation and estimate": unsat,
+     "A10: permit accounting": unsat, "A11: hedge failure-domain observation": unsat,
+     "A12: priority capacity observation": unsat, "A13: response result observation": unsat,
+     "A14: fallback metadata and failure observation": unsat, "A15: cache metadata observation": unsat,
+     "A16: layered origin observation": unsat, "A17: stale metadata and failure observation": unsat,
+     "A18: negative result and invalidation observation": unsat,
+     "A19: coalescing registry and waiter observation": unsat,
+     "A20a: CPU demand proxy": unsat, "A20b: upstream demand observation": sat},
+    {"A0: BFF pool capacity": sat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": sat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": sat,
+     "A6: retry replay safety": unsat, "A7: throttle feedback": sat,
+     "A8: cancellation confirmation": sat, "A9: deadline observation and estimate": sat,
+     "A10: permit accounting": sat, "A11: hedge failure-domain observation": sat,
+     "A12: priority capacity observation": sat, "A13: response result observation": sat,
+     "A14: fallback metadata and failure observation": sat, "A15: cache metadata observation": sat,
+     "A16: layered origin observation": sat, "A17: stale metadata and failure observation": sat,
+     "A18: negative result and invalidation observation": sat,
+     "A19: coalescing registry and waiter observation": sat,
+     "A20a: CPU demand proxy": sat, "A20b: upstream demand observation": sat},
+)
+cpu_contract = next(c for c in naive.contracts if c.name == "A20a: CPU demand proxy")
+check_counterexample(
+    "before: unmasked demand violates the CPU proxy",
+    [*naive.constraints, Not(previous["cb_applied_open"]), demand == flow],
+    Not(cpu_contract.assumption(naive.state)),
+    unsat,
+)
+check_counterexample(
+    "LS20-1: open CB hides demand and permits unsafe scale-in",
+    [*naive.constraints, previous["cb_applied_open"]],
+    And(Not(cpu_contract.assumption(naive.state)),
+        demand > naive.state["scale_post_capacity"]),
+    sat,
+    [demand, flow, blocked, per_replica, capacity_before, capacity_after],
+)
+check_counterexample(
+    "example: 180 requests and two 100-capacity replicas after CB opens",
+    [*naive.constraints, previous["cb_applied_open"], demand == 180,
+     per_replica == 100, capacity_after == 100],
+    demand > naive.state["scale_post_capacity"],
+    sat,
+    [demand, flow, per_replica, capacity_before, naive.state["scale_post_capacity"]],
+)
+check_counterexample(
+    "LS20-3: blocking scale-in only while CB is open misses admission refusals",
+    [*naive.constraints, Not(previous["cb_applied_open"]), rejected > 0, other_held == 0],
+    And(low_cpu, demand > capacity_after),
+    sat,
+    [demand, flow, rejected, capacity_before, capacity_after],
+)
+check_counterexample(
+    "LS20-2: independent cold-cache traffic exhausts shared quota",
+    naive.constraints,
+    flow + naive_db > previous["quota_actual"],
+    sat,
+    [flow, naive_db, previous["quota_actual"], new_ready, new_cache_warm],
+)
+
+low_demand = Int("c20_indistinguishable_low_demand")
+high_demand = Int("c20_indistinguishable_high_demand")
+blocked_a, blocked_b = Bool("c20_state_a_cb_open"), Bool("c20_state_b_cb_open")
+flow_a = If(blocked_a, 0, low_demand)
+flow_b = If(blocked_b, 0, high_demand)
+choose = Function("c20_deterministic_scale_choice", IntSort(), IntSort(), BoolSort())
+check_counterexample(
+    "identical CPU and capacity cannot produce opposite deterministic decisions",
+    [per_replica > 0, capacity_after >= per_replica, Not(blocked_a), blocked_b,
+     low_demand == 0, high_demand > capacity_after, high_demand <= capacity_before],
+    And(choose(flow_a, capacity_before), Not(choose(flow_b, capacity_before))),
+    unsat,
+)
+
+scale_down = And(low_cpu, observed_demand <= capacity_after)
+new_db = allocate(new_requested, True)
+session = naive.extend(
+    "chapter 20: upstream demand and shared capacity reservation",
+    [],
+    connect(scale_down, new_db, True),
+)
+session.check_contracts(
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": sat,
+     "A6: retry replay safety": sat, "A7: throttle feedback": sat,
+     "A8: cancellation confirmation": sat, "A9: deadline observation and estimate": sat,
+     "A10: permit accounting": unsat, "A11: hedge failure-domain observation": sat,
+     "A12: priority capacity observation": sat, "A13: response result observation": sat,
+     "A14: fallback metadata and failure observation": sat, "A15: cache metadata observation": sat,
+     "A16: layered origin observation": sat, "A17: stale metadata and failure observation": sat,
+     "A18: negative result and invalidation observation": sat,
+     "A19: coalescing registry and waiter observation": sat,
+     "A20a: CPU demand proxy": sat, "A20b: upstream demand observation": sat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": unsat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": unsat,
+     "A6: retry replay safety": unsat, "A7: throttle feedback": unsat,
+     "A8: cancellation confirmation": unsat, "A9: deadline observation and estimate": unsat,
+     "A10: permit accounting": unsat, "A11: hedge failure-domain observation": unsat,
+     "A12: priority capacity observation": unsat, "A13: response result observation": unsat,
+     "A14: fallback metadata and failure observation": unsat, "A15: cache metadata observation": unsat,
+     "A16: layered origin observation": unsat, "A17: stale metadata and failure observation": unsat,
+     "A18: negative result and invalidation observation": unsat,
+     "A19: coalescing registry and waiter observation": unsat,
+     "A20a: CPU demand proxy": unsat, "A20b: upstream demand observation": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
+     "A2: admission budget": sat, "A3: quota observation": unsat,
+     "A4: health evidence": sat, "A5: registration and readiness feedback": sat,
+     "A6: retry replay safety": unsat, "A7: throttle feedback": sat,
+     "A8: cancellation confirmation": sat, "A9: deadline observation and estimate": sat,
+     "A10: permit accounting": unsat, "A11: hedge failure-domain observation": sat,
+     "A12: priority capacity observation": sat, "A13: response result observation": sat,
+     "A14: fallback metadata and failure observation": sat, "A15: cache metadata observation": sat,
+     "A16: layered origin observation": sat, "A17: stale metadata and failure observation": sat,
+     "A18: negative result and invalidation observation": sat,
+     "A19: coalescing registry and waiter observation": sat,
+     "A20a: CPU demand proxy": sat, "A20b: upstream demand observation": sat},
+)
+upstream = session.contracts[-1]
+check_counterexample(
+    "safe capacity fails under accurate upstream demand",
+    [*session.constraints, upstream.assumption(session.state)],
+    Not(upstream.safety_constraint(session.state)),
+    unsat,
+)
+check_counterexample(
+    "CPU proxy remains false even when scale-in is guarded",
+    session.constraints,
+    And(Not(cpu_contract.assumption(session.state)), Not(scale_down)),
+    sat,
+)
+check_counterexample(
+    "reserved cold-cache work exceeds shared quota or permits",
+    session.constraints,
+    Or(flow + new_db > previous["quota_actual"],
+       previous["pool_occupied"] + flow + new_db > previous["pool_capacity"],
+       previous["permit_bff_actual"] + flow + new_db > previous["permit_bff_limit"],
+       previous["permit_service_actual"] + flow + new_db > previous["permit_service_limit"],
+       previous["permit_db_actual"] + flow + new_db > previous["permit_db_limit"]),
+    unsat,
+)
 ```
 
-`verification` で `lake build` を実行します。Replica数、期間中の需要、Scale Inの上限、共有DBの容量と使用量を変数にしています。実測のCache hit率が回復までどう変わるか、複数の周期を経てシステムが復旧するかには、別の仮定と観測が必要です。
+| 問い | 結果と条件 |
+| --- | --- |
+| 遮断・拒否がなく潜在需要と流入が一致すれば、低CPUの前提を破れるか | UNSAT。Scale In前の容量が少なくとも二台分で、CPUが流入に比例するモデルです。 |
+| CB OPENで需要を隠すとどうなるか | A20aの破壊とScale In後の容量不足が同時にSATです。需要180、二台で各100の例でも、一台への縮小で容量不足になります。 |
+| CB OPEN中だけ縮小を禁じれば十分か | SATの反例があります。CBが閉じていてもAdmission拒否で流入が需要より少なくなる場合です。 |
+| CPUと現在容量だけで二つの需要状態を区別できるか | 同じ入力に異なる決定を要求する条件はUNSAT。決定的な制御器は同じ入力へ同じ結果を返します。 |
+| 上流需要を使うとCPU代理指標の前提も回復するか | いいえ。CPUの前提が偽でも縮小を禁止できる例はSATです。上流需要の観測が正確なA20bの下では、容量不足はUNSATです。 |
+| Cold CacheによるDB負荷はどうなるか | 旧送信と新Replicaが独立に残余枠を見る場合は共有Quota超過がSATです。既存送信後のBFF・サービスA・DB permitとQuotaを予約する場合、超過はUNSATです。 |
 
-:::
+このモデルは一回のScale In判断と同じ期間の負荷を表します。CPUの比例関係、観測の範囲、同じ試行の二重計上防止、容量予約の原子性は前提です。実際のHPAのStabilization Window、Replicaの起動・停止遅延、復旧試行から通常送信へ戻る進行性、Partitionごとの容量や複数期間のCache温まり方は検証していません。

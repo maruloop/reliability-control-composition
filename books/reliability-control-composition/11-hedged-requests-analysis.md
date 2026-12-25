@@ -187,6 +187,12 @@ session.check_contracts(
      "A10: permit accounting": unsat, "A11: hedge failure-domain observation": sat},
 )
 check_counterexample(
+    "hedging changes the inherited replica admission limit",
+    session.constraints,
+    session.state["limiter_budget"] != previous["limiter_budget"],
+    unsat,
+)
+check_counterexample(
     "shared retry and hedge budget is exceeded",
     session.constraints,
     previous["retry_permitted"] + hedge > previous["retry_budget"],

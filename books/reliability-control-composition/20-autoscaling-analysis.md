@@ -189,6 +189,7 @@ naive = session.extend(
         lambda s: And(
             Implies(s["scale_down"], s["scale_observed_demand"] <= s["scale_capacity_after"]),
             s["scale_current_flow"] == s["sent"],
+            s["sent"] <= s["scale_demand"],
             s["scale_demand"] == s["scale_current_flow"] + s["scale_blocked"] +
                 s["scale_rejected"] + s["scale_other_held"]),
         lambda s: s["scale_demand"] <= s["scale_post_capacity"],

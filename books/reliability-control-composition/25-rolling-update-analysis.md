@@ -247,6 +247,15 @@ check_counterexample(
     unsat,
 )
 check_counterexample(
+    "normal refusal with capacity and subthreshold failures blocks a send",
+    [*session.constraints, contract.assumption(session.state), cb_contract.assumption(previous),
+     previous["sent"] > 0, previous["limiter_refusals"] > 0,
+     previous["actual_failures"] < previous["failure_threshold"],
+     Not(session.state["rollout_actual_failure"])],
+    session.state["sent"] == 0,
+    unsat,
+)
+check_counterexample(
     "current CB masking can hide demand from the next CPU observation",
     [*session.constraints, session.state["cb_applied_open"]],
     And(2 * session.state["sent"] < previous["scale_capacity_before"],
@@ -284,6 +293,7 @@ check_counterexample(
 | --- | --- |
 | 新世代の正常な503を旧世代の障害分類に混ぜるとどうなるか | SAT。追加の実障害がなくてもCBがOPENになり、利用可能だった送信を止める例です。 |
 | 新ReplicaのReady確認前に旧ReplicaをDrainするとどうなるか | SAT。Drain後のReady数が最低数を下回る例です。実行中処理の猶予を待たない例もSATです。 |
+| 容量があり失敗数が閾値未満なら、正常な受付拒否だけで送信を止めるか | 正確な分類の下ではUNSATです。期限や候補など先行条件を満たし、更新前に送信できる場合です。 |
 | 互換性・世代・Ready数・需要・実行状態の観測が正確ならどうなるか | A25の下でSC25違反はUNSATです。第1章のCB観測がそれ以前に正確なら、世代別分類の追加後もA1違反はUNSATです。 |
 | 世代の観測が誤っても安全か | いいえ。正常な503を誤分類できる割当てがSATです。契約検査と世代の伝達は別途必要です。 |
 | 採用条件は常に更新を止めるのか | 互換な新Replicaの選択と、容量・処理条件を満たした旧ReplicaのDrainはいずれもSATです。 |

@@ -47,7 +47,7 @@ Retryの制御器は、完了結果、残り時間、元の要求と追加試行
 
 第1〜5章の `session` にRetry Controllerを接続し、Retryを送るときは同じCB、候補、Replica予算、共有Quota、BFF共有枠を通します。合成前の送信数が入口の処理能力以内という条件で、Retryを追加した後の前提違反と実際の過負荷をそれぞれ調べます。
 
-新たな契約A6は「再送対象が冪等であるか、同じ操作を識別し、サービスAが重複を排除できること」です。G6は追加試行をRetry Budget以内に抑えること、SC6は再実行条件を満たさない操作を再送しないことです。予算にはサービスAの受付入口の残余枠も反映します。
+新たな契約A6は「再送対象が冪等であるか、同じ操作を識別し、サービスAが重複を排除できること」です。G6は追加試行をRetry Budget以内に抑えること、SC6は再実行条件を満たさない操作を再送しないことです。予算にはサービスAの受付入口の残余枠も反映します。採用するRetryの対象は各試行の理由が実行後の障害である場合に限り、理由の分類が正しいことを前提にします。
 
 次のコードは `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 6` で、第1章から順に実行します。
 
@@ -96,6 +96,7 @@ idempotent = Bool("c6_idempotent")
 same_key = Bool("c6_same_key")
 deduplicates = Bool("c6_deduplicates")
 first_completed = Bool("c6_first_completed")
+retry_reason_failure = Bool("c6_retry_reason_is_execution_failure")
 safe_replay = Or(idempotent, And(same_key, deduplicates))
 unsafe_retry = If(retryable, requested, 0)
 
@@ -149,7 +150,8 @@ check_counterexample(
 headroom = frontdoor - previous["sent"]
 within_budget = If(requested < retry_budget, requested, retry_budget)
 within_headroom = If(within_budget < headroom, within_budget, headroom)
-permitted_retry = If(And(retryable, safe_replay), within_headroom, 0)
+permitted_retry = If(And(retry_reason_failure, previous["actual_failures"] > 0,
+                         safe_replay), within_headroom, 0)
 guarded_offered = previous["offered"] + permitted_retry
 guarded_sent = dispatch(guarded_offered)
 session = unsafe.extend(
@@ -160,13 +162,15 @@ session = unsafe.extend(
         "limiter_admitted": guarded_sent, "limiter_total_arrivals": guarded_sent,
         "retry_requested": requested, "retry_budget": retry_budget,
         "retry_permitted": permitted_retry, "retry_safe_replay": safe_replay,
+        "retry_reason_failure": retry_reason_failure,
     },
 ).add_contract(
     ControllerContract(
         "A6: retry replay safety",
         lambda s: s["retry_safe_replay"],
-        lambda s: s["retry_permitted"] <= s["retry_budget"],
-        lambda s: Implies(s["retry_permitted"] > 0, s["retry_safe_replay"]),
+        lambda s: s["retry_permitted"] + s.get("hedge_permitted", 0) <= s["retry_budget"],
+        lambda s: Implies(s["retry_permitted"] + s.get("hedge_permitted", 0) > 0,
+                          s["retry_safe_replay"]),
     )
 )
 session.check_contracts(

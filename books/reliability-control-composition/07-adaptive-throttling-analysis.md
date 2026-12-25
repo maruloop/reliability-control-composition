@@ -161,6 +161,18 @@ check_counterexample(
     unsat,
 )
 check_counterexample(
+    "fresh zero observations produce a nonzero limit",
+    [*session.constraints, fresh_and_scoped, accepted == 0],
+    current_limit != 0,
+    unsat,
+)
+check_counterexample(
+    "fresh higher observations and positive increase fail to raise the limit",
+    [*session.constraints, fresh_and_scoped, accepted > old_limit, increase > 0],
+    current_limit <= old_limit,
+    unsat,
+)
+check_counterexample(
     "shared throttle entrance sends more than its limit",
     session.constraints,
     controlled_sent > current_limit,

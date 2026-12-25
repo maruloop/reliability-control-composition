@@ -27,7 +27,7 @@ L10-1はサービスAの過負荷で必須情報が遅れること、L10-2はサ
 
 ## Loss Scenario
 
-LS10-1ではRetryが同じ要求のpermitを二重取得し、サービスAの6枠を越える。LS10-2ではBFFがTimeoutで上位permitを解放するが、サービスAの処理は続き、実in-flightと認識値がずれる。LS10-3ではサービスA permitだけを解放しBFF permitを保持するため、後続のリクエストがサービスA向けの送信枠を取得できなくなる。LS10-4では局所poolを合算せず、各Replicaの6 permitsが共有DBへ同時に流れる。
+LS10-1ではRetryが同じ要求のpermitを二重取得し、サービスAの6枠を越える。LS10-2ではBFFがTimeoutで上位permitを解放するが、サービスAの処理は続き、実in-flightと認識値がずれる。LS10-3ではサービスA permitだけを解放しBFF permitを保持するため、後続のリクエストがサービスA向けの送信枠を取得できなくなる。LS10-4では局所poolを合算せず、各Replicaの6 permitsが共有DBへ同時に流れる。LS10-5ではpermitの解放後もBFF Bulkheadの占有数が更新されず、必要な各poolに実際には空きがあるのに後続要求が待ち続ける。［H10-3 → L10-2］
 
 SC10-4の進行保証には公平な待ち行列などの追加条件が必要です。以下のモデルはその進行保証を検証しません。
 

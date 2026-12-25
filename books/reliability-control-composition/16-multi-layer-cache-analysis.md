@@ -8,7 +8,7 @@ STPAで三層のCache Controllerを合成し、元データ時刻を保持する
 
 ## 損失・ハザード・制約
 
-L16-1はユーザーが許容鮮度を超えた値を見ること、L16-2は更新直後の値を古いまま返すこと、L16-3は再検証が共有枠を奪い必須情報の応答を遅らせることです。H16-1はユーザーへ渡す値が元データの許容年齢を超えているか、無効化済みの世代に属する状態、H16-2は再検証がサービスA・サービスBの必須処理枠を占有する状態です。SC16-1はorigin時刻を伝播し、SC16-2はエンドツーエンドの最大年齢で判断し、SC16-3は層ごとのhitとorigin到達を別に観測し、SC16-4は再検証に独立した共有枠を割り当てます。
+L16-1はユーザーが許容鮮度を超えた値を見ること、L16-2は更新直後の値を古いまま返すこと、L16-3は再検証が共有枠を奪い必須情報の応答を遅らせることです。H16-1はユーザーへ渡す値が元データの許容年齢を超えているか、無効化済みの世代に属する状態、H16-2は再検証がサービスAとサービスBの必須処理枠を占有する状態です。SC16-1はorigin時刻を伝播し、SC16-2はエンドツーエンドの最大年齢で判断し、SC16-3は層ごとのhitとorigin到達を別に観測し、SC16-4は再検証に独立した共有枠を割り当てます。
 
 ## 2. 制御構造
 
@@ -147,7 +147,9 @@ naive = session.extend(
                       s["cache_observed_generation"] == s["cache_actual_generation"],
                       s["cache_observed_valid"] == s["cache_actual_valid"]),
         lambda s: Implies(s["layer_hit"],
-                          s["cache_now"] - s["layer_observed_origin"] <= s["layer_max_age"]),
+                          And(s["cache_now"] - s["layer_observed_origin"] <= s["layer_max_age"],
+                              Not(s["cache_hit"]), s["cache_miss_sent"] == 0,
+                              Not(s["response_c_attempted"]))),
         lambda s: Implies(s["layer_hit"],
                           And(s["cache_now"] - s["cache_actual_origin"] <= s["layer_max_age"],
                               s["cache_request_generation"] == s["cache_actual_generation"],
@@ -256,6 +258,13 @@ check_counterexample(
     "carrying origin still breaks a previously accurate cache observation",
     [*session.constraints, prior_cache.assumption(previous)],
     Not(prior_cache.assumption(session.state)),
+    unsat,
+)
+check_counterexample(
+    "upper-layer hit still sends to the origin",
+    session.constraints,
+    And(hit, Or(session.state["cache_hit"], session.state["cache_miss_sent"] > 0,
+                session.state["response_c_attempted"])),
     unsat,
 )
 check_counterexample(

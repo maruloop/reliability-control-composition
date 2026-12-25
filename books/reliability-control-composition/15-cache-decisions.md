@@ -26,4 +26,4 @@ Keyにユーザー、機能、認可スコープを含め、Cache Controllerが�
 
 単一CacheではReplica間でhit率と鮮度がそろいません。次章ではClient、BFF、サービスの複数層を合成し、TTLを受け渡すときの累積鮮度を検討します。[16-1 多段Cacheを合成する](./16-multi-layer-cache)
 
-採用条件は、Keyにユーザー・機能・認可スコープを含め、origin時刻がTTL内であることです。hit、miss、origin失敗は別メトリクスとし、Cache hitをCの健全性証明にしません。
+採用条件は、Keyにユーザー・機能・認可スコープを含め、origin時刻がTTL内であることです。hit、miss、origin失敗は別メトリクスとし、Cache hitをサービスCの健全性証明にしません。

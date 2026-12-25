@@ -51,7 +51,55 @@ title: "はじめに"
 
 本書では、制御機構と、その制御機構が内部に持つ対象の見立てを手がかりに、システムを考えます。STPAでは、この見立てをプロセスモデルと呼びます。制御機構がどんなフィードバックを受けて見立てを更新し、どんな制御アクションを選び、その結果が他の制御機構にどう届くかを追うことに慣れるのが目標です。
 
-TODO 制御器とプロセスモデル、制御対象、制御アクション、フィードバックの関係を図にする。
+次のミニスライドでは、制御アクション、制御対象、フィードバック、プロセスモデルの関係を段階的に示します。
+
+```html-embed
+<style>
+.stpa-deck{box-sizing:border-box;max-width:100%;padding:1rem;border:1px solid #94a3b8;border-radius:.7rem;background:#fff;color:#1f2937;font:14px/1.5 system-ui,sans-serif}
+.stpa-deck input{accent-color:#2563eb}
+.stpa-deck .select{display:flex;align-items:center;gap:.35rem;flex-wrap:wrap}
+.stpa-deck .select label,.stpa-deck .step label{cursor:pointer;border:1px solid #64748b;border-radius:.4rem;padding:.3rem .65rem}
+.stpa-deck input:checked+label{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
+.stpa-deck .page{display:none;min-height:175px;padding:.8rem 0}
+#stpa-intro-1:checked~.pages .s1,#stpa-intro-2:checked~.pages .s2,#stpa-intro-3:checked~.pages .s3{display:block}
+.stpa-deck .flow{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:.7rem}
+.stpa-deck .node{padding:.8rem;border:1px solid #64748b;border-radius:.55rem;text-align:center;background:#f1f5f9}
+.stpa-deck .arrow,.stpa-deck .feedback{text-align:center;font-weight:600}
+.stpa-deck .feedback{margin-top:.8rem}
+.stpa-deck .note{margin:.8rem 0 0}
+.stpa-deck .step{display:flex;align-items:center;justify-content:space-between;margin-top:.8rem}
+html[data-theme="dark"] .stpa-deck{background:#111827;color:#e5e7eb}
+html[data-theme="dark"] .stpa-deck .node{background:#1f2937;border-color:#94a3b8}
+@media(prefers-color-scheme:dark){.stpa-deck{background:#111827;color:#e5e7eb}.stpa-deck .node{background:#1f2937;border-color:#94a3b8}}
+@media(max-width:480px){.stpa-deck .flow{grid-template-columns:1fr}.stpa-deck .arrow{padding:.1rem}}
+</style>
+<div class="stpa-deck">
+  <div class="select">
+    <input id="stpa-intro-1" name="stpa-intro-slides" type="radio" checked><label for="stpa-intro-1">1. Action</label>
+    <input id="stpa-intro-2" name="stpa-intro-slides" type="radio"><label for="stpa-intro-2">2. Feedback</label>
+    <input id="stpa-intro-3" name="stpa-intro-slides" type="radio"><label for="stpa-intro-3">3. Update</label>
+  </div>
+  <div class="pages">
+    <section class="page s1">
+      <div class="flow"><div class="node">Controller<br>Process Model</div><div class="arrow">Control Action →</div><div class="node">Controlled Process</div></div>
+      <p class="note">The control action is applied to the controlled process.</p>
+      <div class="step"><span>1 / 3</span><label for="stpa-intro-2">Next →</label></div>
+    </section>
+    <section class="page s2">
+      <div class="flow"><div class="node">Controller<br>Process Model</div><div class="arrow">Control Action →</div><div class="node">Controlled Process</div></div>
+      <div class="feedback">← Feedback: observed result</div>
+      <p class="note">Feedback returns information about the controlled process.</p>
+      <div class="step"><label for="stpa-intro-1">← Previous</label><span>2 / 3</span><label for="stpa-intro-3">Next →</label></div>
+    </section>
+    <section class="page s3">
+      <div class="flow"><div class="node">Controller<br>Updated Process Model</div><div class="arrow">Next Control Action →</div><div class="node">Controlled Process</div></div>
+      <div class="feedback">← Feedback updates the Process Model</div>
+      <p class="note">The controller's model can differ from the process's actual state.</p>
+      <div class="step"><label for="stpa-intro-2">← Previous</label><span>3 / 3</span></div>
+    </section>
+  </div>
+</div>
+```
 
 制御機構を中心としたモデル化は、シーケンス図やフロー図などとは全く異なる視点をもたらしてくれます。この視点に慣れるためには経験上、訓練が必要です。本書で紹介する具体例がその役に立つことを祈っています。
 
@@ -59,7 +107,14 @@ TODO 制御器とプロセスモデル、制御対象、制御アクション、
 
 クライアントはBFFの集約APIを呼び出します。BFFはサービスAとサービスBから必須の情報を取得し、必要に応じてサービスCからも情報を取得します。集約APIへのリクエストは同じ上限付きのスレッドプールを使います。
 
-TODO BFFの集約APIが共有スレッドプールを使う関係と、サービスA、サービスB、サービスCへの依存関係を図にする。
+```mermaid
+flowchart LR
+    Client[Client] -->|Request| API[BFF Aggregate API]
+    API -->|Uses| Pool[Shared Thread Pool]
+    Pool -->|Required information| A[Service A]
+    Pool -->|Required information| B[Service B]
+    Pool -.->|Optional information| C[Service C]
+```
 
 第1章では、サービスAの応答待ちが共有枠を使い切り、後からBFFを呼んだクライアントまでタイムアウトし得る状況を扱います。後の章では同じ構成に制御を加え、守れる性質と、新たに生まれる問題を見ていきます。
 

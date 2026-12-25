@@ -20,7 +20,56 @@ title: "20-2 合成・分析・検証 — CBが隠す需要とCold Cache"
 
 ## 2. 制御構造を描く
 
-TODO CBの遮断で変わるAutoscalerの需要観測と、Local Cacheの状態で変わる共有DB負荷を、一つの制御構造図に描く。
+次のミニスライドでは、CBによる需要の不可視化、復旧時の容量不足、新ReplicaのCold Cacheが共有DBに負荷を戻す順序を追います。
+
+```html-embed
+<style>
+.scale-deck{box-sizing:border-box;max-width:100%;padding:1rem;border:1px solid #94a3b8;border-radius:.7rem;background:#fff;color:#1f2937;font:14px/1.5 system-ui,sans-serif}
+.scale-deck input{accent-color:#2563eb}
+.scale-deck .select{display:flex;align-items:center;gap:.35rem;flex-wrap:wrap}
+.scale-deck .select label,.scale-deck .step label{cursor:pointer;border:1px solid #64748b;border-radius:.4rem;padding:.3rem .65rem}
+.scale-deck input:checked+label{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
+.scale-deck .page{display:none;min-height:190px;padding:.8rem 0}
+#scale-loop-1:checked~.pages .s1,#scale-loop-2:checked~.pages .s2,#scale-loop-3:checked~.pages .s3{display:block}
+.scale-deck .flow{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:.7rem}
+.scale-deck .flow.five{grid-template-columns:1fr auto 1fr auto 1fr}
+.scale-deck .node{padding:.8rem;border:1px solid #64748b;border-radius:.55rem;text-align:center;background:#f1f5f9}
+.scale-deck .arrow,.scale-deck .feedback{text-align:center;font-weight:600}
+.scale-deck .feedback{margin-top:.8rem}
+.scale-deck .note{margin:.8rem 0 0}
+.scale-deck .step{display:flex;align-items:center;justify-content:space-between;margin-top:.8rem}
+html[data-theme="dark"] .scale-deck{background:#111827;color:#e5e7eb}
+html[data-theme="dark"] .scale-deck .node{background:#1f2937;border-color:#94a3b8}
+@media(prefers-color-scheme:dark){.scale-deck{background:#111827;color:#e5e7eb}.scale-deck .node{background:#1f2937;border-color:#94a3b8}}
+@media(max-width:480px){.scale-deck .flow,.scale-deck .flow.five{grid-template-columns:1fr}.scale-deck .arrow{padding:.1rem}}
+</style>
+<div class="scale-deck">
+  <div class="select">
+    <input id="scale-loop-1" name="scale-loop-slides" type="radio" checked><label for="scale-loop-1">1. Hidden Demand</label>
+    <input id="scale-loop-2" name="scale-loop-slides" type="radio"><label for="scale-loop-2">2. Recovery</label>
+    <input id="scale-loop-3" name="scale-loop-slides" type="radio"><label for="scale-loop-3">3. Cold Cache</label>
+  </div>
+  <div class="pages">
+    <section class="page s1">
+      <div class="flow five"><div class="node">User Demand</div><div class="arrow">Requests →</div><div class="node">BFF Circuit Breaker<br>Open Circuit</div><div class="arrow">Few accepted calls →</div><div class="node">Service A</div></div>
+      <p class="note">If Autoscaler observes only accepted requests, it can mistake hidden demand for low demand and scale in.</p>
+      <div class="step"><span>1 / 3</span><label for="scale-loop-2">Next →</label></div>
+    </section>
+    <section class="page s2">
+      <div class="flow"><div class="node">Recovery Probe<br>Success</div><div class="arrow">Normal Calls Resume →</div><div class="node">Fewer Ready Replicas<br>Rate Limiters</div></div>
+      <div class="feedback">Returning demand can exceed current accepted capacity</div>
+      <p class="note">A successful probe does not by itself show that the reduced fleet can handle normal demand.</p>
+      <div class="step"><label for="scale-loop-1">← Previous</label><span>2 / 3</span><label for="scale-loop-3">Next →</label></div>
+    </section>
+    <section class="page s3">
+      <div class="flow"><div class="node">New Replica<br>Cold Local Cache</div><div class="arrow">Cache Misses →</div><div class="node">Shared Database<br>Load Rises</div></div>
+      <div class="feedback">Database errors → Service A → BFF Circuit Breaker</div>
+      <p class="note">Scale Out can add capacity while increasing shared-database load; the resulting errors can reopen the CB.</p>
+      <div class="step"><label for="scale-loop-2">← Previous</label><span>3 / 3</span></div>
+    </section>
+  </div>
+</div>
+```
 
 | 制御器 | 制御対象とアクション | フィードバック | プロセスモデル |
 | --- | --- | --- | --- |

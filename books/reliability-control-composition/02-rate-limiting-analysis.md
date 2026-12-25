@@ -30,7 +30,22 @@ title: "2-2 合成・分析・検証 — 局所仕様を守る二つの制御が
 
 ## 2. 制御構造を描く
 
-TODO サービスAのRate LimiterとBFFのCBを、制御アクションと受付拒否のフィードバックでつないだ制御構造を図にする。
+次の制御構造図では、BFFのCBが通常呼び出しを制御し、サービスAのRate Limiterが個々の要求を受け付ける関係を示します。受付拒否の理由や周期の残り予算は、別途観測を設計する必要があります。
+
+```mermaid
+flowchart LR
+    subgraph BFF
+        API[BFF Aggregate API] -->|Normal call| CB[Circuit Breaker<br/>Process Model]
+    end
+    subgraph ServiceA[Service A]
+        RL[Rate Limiter<br/>Admission Budget] -->|Admitted request| Work[Request Processing]
+        RL -->|Records current-window count| Count[Request Count]
+        Count -->|Remaining budget| RL
+    end
+    CB -->|Allow or block Service A call| RL
+    RL -->|HTTP 503 and rejection reason| CB
+    Work -->|Completed HTTP status| CB
+```
 
 | 項目 | サービスAのRate Limiter | BFFのCircuit Breaker |
 | --- | --- | --- |

@@ -21,7 +21,30 @@ H3-2で考えるのは、受付前に接続や判定の処理が発生し、そ�
 
 ## 2. 制御構造を描く
 
-TODO BFFのサービスA向けCBとLB、サービスAの各ReplicaのRate Limiter、共有Quotaの観測範囲を図にする。
+この図では、LBがReplicaごとの受付結果と共有Quotaの残りを見て送信先を選び、BFFのCBがサービスA全体への通常呼び出しを制御する境界を示します。
+
+```mermaid
+flowchart LR
+    subgraph BFF
+        CB[Service A Circuit Breaker] -->|Allow or block call| LB[Load Balancer]
+    end
+    subgraph ServiceA[Service A]
+        RL1[Replica 1<br/>Rate Limiter]
+        RL2[Replica 2<br/>Rate Limiter]
+        Quota[Shared Quota<br/>Remaining Budget]
+        Work[Request Processing]
+        RL1 -->|Local permit| Quota
+        RL2 -->|Local permit| Quota
+        Quota -->|Admitted request| Work
+    end
+    LB -->|Select candidate| RL1
+    LB -->|Select candidate| RL2
+    Quota -->|Residual budget feedback| LB
+    RL1 -->|Local HTTP 503 and Replica ID| LB
+    RL2 -->|Local HTTP 503 and Replica ID| LB
+    RL1 -->|HTTP 503 result| CB
+    RL2 -->|HTTP 503 result| CB
+```
 
 | 制御器 | 制御対象とアクション | フィードバック | プロセスモデル |
 | --- | --- | --- | --- |

@@ -3,7 +3,7 @@ title: "3-2 合成・分析・検証 — 観測範囲と遮断範囲を合わせ
 ---
 
 :::message
-この節ではSTPAで、BFFのサービスA向けCB、Load Balancer（LB）、サービスAのReplicaごとのRate Limiterを合成します。Leanで、局所的な受付拒否からサービスA全体が遮断される条件と、送信先を選ぶときの安全制約を確かめます。
+この節ではSTPAで、BFFのサービスA向けCB、Load Balancer（LB）、サービスAのReplicaごとのRate Limiterを合成します。Z3Pyで、局所的な受付拒否からサービスA全体が遮断される条件と、送信先を選ぶときの安全制約を確かめます。
 
 分析と検証の手順を飛ばし、実務上の判断から読むこともできます。[3-3 設計判断へ進む](./03-load-balancing-decisions)
 :::
@@ -68,14 +68,166 @@ TODO BFFのサービスA向けCBとLB、サービスAの各ReplicaのRate Limite
 2. LS3-2　Replica 2の実際の受付は復旧したが、復帰より前の除外判定が候補表に残る。Replica 1が上限に達すると、LBには現在の要求を処理できる候補が一つも見えない。［UCA3-3、UCA3-4、UCA3-5 → H3-1 → L3-1］
 3. LS3-3　Replica 2にローカル予算が残っている。共有Quotaは別のReplicaで消費されたが、その情報がLBに届く前に、LBがReplica 2に送る。受け付けられない要求の判定も共有資源を使う場合は、すでに受け付けた処理まで待たされる。［UCA3-6、UCA3-7 → H3-2 → L3-2］
 
-## 5. 合成した送信判断をLeanで確かめる
+## 5. 前章までの契約をLoad Balancerと合成する
 
-予算を使い切ったReplicaと、健全で予算に余裕のあるReplicaを置き、BFFの共有枠、各Replicaの残予算、共有Quota、CBの観測件数と閾値を変数にします。
+第2章の判断では、BFFは正確な拒否理由を受け取り、正常な受付拒否をCBの失敗集計から外します。第3章ではサービスAのReplicaごとの残予算と共有QuotaをLBが観測して送信先を選びます。新たなAssumption A3は「LBが送信判断に使う共有Quotaが、送信時に実際に確保できる量を超えない」です。
 
-| ケース | モデルで確認したこと |
+| 契約 | Assumption | Guarantee・安全制約 |
+| --- | --- | --- |
+| 第1章のCB | A1：完了結果の分類が正しい。 | G1：観測に基づいて遮断する。SC1：OPENの適用中は通常送信しない。 |
+| 第2章のRate Limiter | A2：選択先の予算が実際に使える処理能力を超えない。 | G2：送信数は選択先の予算以下。SC2：送信数は選択先の実際の余力以下。 |
+| LBと共有Quota | A3：送信判断に用いるQuotaは送信時の実際の残量以下。 | G3：送信数は観測したQuota以下。SC3：送信数は実際のQuota以下。 |
+
+前章の `session` からCBの判定と受付制御を引き継ぎ、2つのReplicaの予算と共有Quotaを送信判断につなぎます。各Replicaの実際の余力と観測した余力は別の変数です。LBが先にQuotaを観測し、別のBFFがその後にQuotaを消費する場合と、送信時にQuotaを原子的に確保する場合を比べます。
+
+次のコードは `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 3` で第1章から順に実行します。
+
+```python
+from z3 import And, If, Implies, Int, Or, sat, unsat
+
+from verification.z3_model import ControllerContract, check_counterexample
+
+previous = session.state
+replica1_observed = Int("c3_replica1_observed_budget")
+replica2_observed = Int("c3_replica2_observed_budget")
+replica1_actual = Int("c3_replica1_actual_capacity")
+replica2_actual = Int("c3_replica2_actual_capacity")
+shared_quota = Int("c3_shared_quota")
+chosen = If(replica1_observed > 0, 1, If(replica2_observed > 0, 2, 0))
+chosen_observed = If(chosen == 1, replica1_observed,
+                     If(chosen == 2, replica2_observed, 0))
+chosen_actual = If(chosen == 1, replica1_actual,
+                   If(chosen == 2, replica2_actual, 0))
+limited = If(previous["offered"] < chosen_observed,
+             previous["offered"], chosen_observed)
+limited = If(limited < shared_quota, limited, shared_quota)
+pool_available = previous["pool_capacity"] - previous["pool_occupied"]
+limited = If(limited < pool_available, limited, pool_available)
+sent = If(previous["cb_applied_open"], 0, limited)
+
+lb = session.extend(
+    "chapter 3: select a replica and apply shared quota",
+    [replica1_observed >= 0, replica2_observed >= 0,
+     replica1_actual >= 0, replica2_actual >= 0, shared_quota >= 0],
+    {
+        "replica_chosen": chosen,
+        "replica_observed": chosen_observed,
+        "replica_actual": chosen_actual,
+        "quota_observed": shared_quota,
+        "quota_actual": shared_quota,
+        "limiter_budget": chosen_observed,
+        "limiter_capacity": chosen_actual,
+        "limiter_admitted": sent,
+        "sent": sent,
+    },
+).add_contract(
+    ControllerContract(
+        "A3: quota observation",
+        lambda s: s["quota_observed"] <= s["quota_actual"],
+        lambda s: s["sent"] <= s["quota_observed"],
+        lambda s: s["sent"] <= s["quota_actual"],
+    )
+)
+lb.check_contracts(
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": sat,
+     "A3: quota observation": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": unsat,
+     "A3: quota observation": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": sat,
+     "A3: quota observation": unsat},
+)
+check_counterexample(
+    "LS3-2: stale candidate hides a usable replica",
+    [*lb.constraints, replica1_observed == 0, replica2_observed == 0,
+     replica2_actual > 0, shared_quota > 0, previous["offered"] > 0],
+    And(chosen == 0, sent == 0),
+    sat,
+    [replica1_observed, replica2_observed, replica2_actual, shared_quota],
+)
+
+other_consumption = Int("c3_other_bff_consumption")
+remaining_quota = shared_quota - other_consumption
+stale = lb.extend(
+    "chapter 3: another BFF spends quota after observation",
+    [other_consumption >= 0, other_consumption <= shared_quota],
+    {"quota_actual": remaining_quota},
+)
+stale.check_contracts(
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": sat,
+     "A3: quota observation": sat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": unsat,
+     "A3: quota observation": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": sat,
+     "A3: quota observation": sat},
+)
+check_counterexample(
+    "LS3-3: stale shared quota permits overcommitment",
+    stale.constraints,
+    stale.state["sent"] > stale.state["quota_actual"],
+    sat,
+    [shared_quota, other_consumption, replica1_observed,
+     replica2_observed, previous["offered"]],
+)
+
+reserved = If(limited < remaining_quota, limited, remaining_quota)
+reserved_sent = If(previous["cb_applied_open"], 0, reserved)
+session = stale.extend(
+    "chapter 3: reserve the current shared quota atomically",
+    [],
+    {
+        "quota_observed": remaining_quota,
+        "quota_actual": remaining_quota,
+        "limiter_admitted": reserved_sent,
+        "sent": reserved_sent,
+    },
+)
+session.check_contracts(
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": sat,
+     "A3: quota observation": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": unsat,
+     "A3: quota observation": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": sat,
+     "A3: quota observation": unsat},
+)
+check_counterexample(
+    "quota exhaustion prevents dispatch",
+    [*session.constraints, remaining_quota == 0],
+    session.state["sent"] > 0,
+    unsat,
+)
+check_counterexample(
+    "eligible replica with capacity and a closed CB receives no calls",
+    [*session.constraints, ~previous["cb_applied_open"],
+     chosen_observed > 0, chosen_actual > 0, remaining_quota > 0,
+     previous["offered"] > 0, pool_available > 0],
+    session.state["sent"] == 0,
+    unsat,
+)
+
+old_status_samples = previous["actual_samples"] + previous["limiter_refusals"]
+old_status_failures = previous["actual_failures"] + previous["limiter_refusals"]
+old_status_trip = And(old_status_samples >= previous["min_samples"],
+                      old_status_failures >= previous["failure_threshold"])
+sent_without_reason = If(old_status_trip, 0, reserved)
+check_counterexample(
+    "LS3-1: lost refusal reason blocks a usable replica",
+    [*session.constraints, previous["actual_failures"] == 0,
+     previous["limiter_refusals"] > 0, replica1_observed == 0,
+     replica2_observed > 0, replica2_actual > 0, remaining_quota > 0,
+     previous["offered"] > 0, pool_available > 0],
+    And(old_status_trip, chosen == 2, sent_without_reason == 0),
+    sat,
+    [previous["limiter_refusals"], replica2_observed, replica2_actual,
+     remaining_quota, previous["failure_threshold"]],
+)
+```
+
+| 問い | 結果と条件 |
 | --- | --- |
-| LS3-1 | 候補が選べるときでも、正常な拒否を失敗として集計すればCBが送信を止めます。拒否理由が正しく届き、受付後の失敗がなく、CBがCLOSEDでBFFに空き枠があれば、選んだ候補に送れます。 |
-| LS3-2 | 健全なReplicaを過去の判定で候補から外すと、送信先がなくなります。現在の健全性を候補表に反映した場合は、同じ予算でも候補を選べます。 |
-| LS3-3 | 局所の予算が残っている場合でも、共有Quotaのゼロが送信判定に反映されていれば、候補を選びません。 |
+| 第1章と第2章の契約は維持されるか | 正しい拒否理由を使う場合、A1・G1・SC1の違反はUNSAT。A2とSC2の違反はSATで、Replicaの観測が実余力より大きいリスクが残ります。 |
+| 古い候補情報が使えるReplicaを隠せるか | SAT。観測上は候補がない一方で、サービスAのReplica 2には実余力があります。 |
+| 他のBFFがQuotaを消費した後も古い値で送れるか | A3違反とSC3違反がSAT。それぞれ前提違反と過剰送信を別の問い合わせで確認します。 |
+| 最新Quotaを送信時に原子的に確保できるか | A3・SC3の違反はUNSAT。取得した枠を同時に別のBFFへ割り当てない実装が前提です。 |
+| 正常な拒否の理由が失われるとどうなるか | SAT。サービスAのReplica 2に余力があっても、古いステータス分類ならCBがサービスA全体を遮断する割当てがあります。 |
 
-`verification/Reliability/LoadBalancing.lean` の送信処理は第2章の処理を使います。候補を選べてもOPEN中の通常送信が始まらないことを、`verification` の `lake build` で検査します。候補の健全性と予算はその判定で使える観測値として与えます。観測と送信の間で予算が取り合いになる場合は、送信を許可するときの予約や共有Quota側の強制が要ります。
+このモデルは一度の送信判断を扱います。LB候補の更新遅延をどう検知するか、Replicaの実余力をどう確保するか、複数の送信が同時に競合するときの実装はモデル外です。Quotaの検査は、各BFFが独立に値を読み、その後に消費するだけでは成立しません。

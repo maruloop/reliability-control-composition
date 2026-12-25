@@ -184,7 +184,7 @@ BFFにCircuit Breakerを導入し、依存先の障害が共有資源を通じ�
 Living Bookでは、各章を二回に分けて公開する。初回は「はじめに」と1-1を掲載する。その次は1-2と1-3を同時に掲載する。以後は2-1、2-2と2-3、3-1、3-2と3-3の順に進める。
 
 - 第1節は、前章までの構成でユーザーに起きる問題を具体例で示すところから始める。対応するプラクティスの動作と実装資料を示した後、節末で既存の制御と組み合わせたときに何が起きるかを問う。
-- 第2節と第3節を加える更新では、合成した制御のSTPA分析とLeanによる検証、実務に必要な判断を同時に届ける。読者が第2節を飛ばすためのリンクを用意する。
+- 第2節と第3節を加える更新では、合成した制御のSTPA分析とZ3Pyによる検証、実務に必要な判断を同時に届ける。読者が第2節を飛ばすためのリンクを用意する。
 
 `books/reliability-control-composition/config.yaml` の `chapters` を掲載範囲とする。ZennのGitHub連携では、ここに記載したMarkdownが指定順に同期される。[Zenn CLIガイド](https://zenn.dev/zenn/articles/zenn-cli-guide)
 
@@ -199,16 +199,16 @@ Living Bookでは、各章を二回に分けて公開する。初回は「はじ
 
 掲載範囲を選ぶコマンドは `chapters` と節へのリンクを整える。後の更新へのリンクは、その節が掲載対象になった時点で表示する。Zennで公開する時点で `published: true` を設定し、連携先のブランチに更新を反映する。
 
-各章の分析・判断は[各章の三節構成](chapter-outline.md)に沿って書く。Leanのモデルでは、その章で追加した制御が前の章の判断をどう変えるかを実際の送信・応答または運用判断の式に入れる。前章までに採用した安全制約を新しい構成でも検査し、前提や責務を変えた場合は原稿に理由を記す。ケースごとの反例、対策に必要なフィードバック、モデル外の条件は[分析・形式検証ガイド](analysis-guide.md)に沿って追う。
+各章の分析・判断は[各章の三節構成](chapter-outline.md)に沿って書く。Z3Pyの累積モデルでは、その章で追加した制御が前の章の判断をどう変えるかを実際の送信・応答または運用判断の式に入れる。各制御器の前提、保証、安全制約を区別し、前提違反とハザードを別に問い合わせる。前章までに採用した安全制約を新しい構成でも検査し、前提や責務を変えた場合は原稿に理由を記す。ケースごとの反例、対策に必要なフィードバック、モデル外の条件は[分析・形式検証ガイド](analysis-guide.md)に沿って追う。
 
 ## 7. 参考にする資料・関連する過去の議論
 
 - Loss、Hazard、安全制約、Control Structure、UCA、Loss Scenario。[STPA Handbook](https://psas.scripts.mit.edu/home/get_file4.php?name=STPA_Handbook.pdf)
 - HTTPの受付拒否と一時的な過負荷の意味。[RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585#section-4) · [RFC 9110 §15.6.4](https://www.rfc-editor.org/rfc/rfc9110#section-15.6.4)
-- 安全制約をLeanの定理にする例。[Leanで安全制約を書くと、ハザード候補がビルドエラーとして見つかる](https://zenn.dev/kokeshim0chi/articles/lean-safety-constraint-build-error)
-- 不変条件を保ったままモデルの粒度を変え、反例を探す例。[Leanで証明した安全性が、非同期のバッチで崩れるのをTLA+で見つける](https://zenn.dev/kokeshim0chi/articles/lean-tla-async-batch-hazard)
-- 反例を細かいモデルに取り込み、修正後の設計を証明する例。[TLA+が見つけた経路をLeanに取り込み、直した設計を証明する](https://zenn.dev/kokeshim0chi/articles/lean-refined-model-proof)
-- 有限モデルの探索と有界検査の違い。[Quintのモデル検査ガイド](https://quint.sh/docs/model-checkers)
+- 歴史的参考：安全制約をLeanの定理にする例。[Leanで安全制約を書くと、ハザード候補がビルドエラーとして見つかる](https://zenn.dev/kokeshim0chi/articles/lean-safety-constraint-build-error)
+- 歴史的参考：不変条件を保ったままモデルの粒度を変え、反例を探す例。[Leanで証明した安全性が、非同期のバッチで崩れるのをTLA+で見つける](https://zenn.dev/kokeshim0chi/articles/lean-tla-async-batch-hazard)
+- 歴史的参考：反例を細かいモデルに取り込み、修正後の設計を証明する例。[TLA+が見つけた経路をLeanに取り込み、直した設計を証明する](https://zenn.dev/kokeshim0chi/articles/lean-refined-model-proof)
+- 歴史的参考：有限モデルの探索と有界検査の違い。[Quintのモデル検査ガイド](https://quint.sh/docs/model-checkers)
 - Client-side Adaptive Throttling。[Google SRE Book の Handling Overload](https://sre.google/sre-book/handling-overload/)
 - Deadline Propagationと過負荷・連鎖障害。[Google SRE Book の Addressing Cascading Failures](https://sre.google/sre-book/addressing-cascading-failures/)
 - [gRPC Deadlines](https://grpc.io/docs/guides/deadlines/)

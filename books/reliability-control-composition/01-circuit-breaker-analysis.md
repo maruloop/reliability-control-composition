@@ -95,6 +95,7 @@ CBの制御アルゴリズムは、観測した失敗件数が閾値に達する
 | Assumption A1 | 判定に使う観測件数と失敗件数は、対象の期間・サービスAの実際の完了結果に対応する。 |
 | Guarantee G1 | A1が成立する場合、CBは実際の結果に対応する閾値判定に従って遮断を決める。 |
 | Safety Constraint SC1 | 遮断が送信処理に適用された間、新たな通常送信を始めない。 |
+| 共有枠の契約 A0・G0・SC0 | 使用中の枠数が容量以内であれば、送信開始数を空き枠以下に抑え、送信開始後の占有数も容量以内にする。 |
 
 A1は結果が正しく届くことについての前提で、結果がいつ届くかは保証しません。最初の完了より先に共有枠が埋まる場合、CBが局所仕様を守っていてもH1-1が起こるかを、別の問い合わせで確認します。
 
@@ -253,12 +254,15 @@ offered = Int("c1_offered")
 observed_samples = successes + failures
 observed_failures = failures
 trip = And(observed_samples >= min_samples, observed_failures >= failure_threshold)
-sent = If(trip, 0, offered)
+pool_available = workers - occupied
+pool_limited = If(offered < pool_available, offered, pool_available)
+sent = If(trip, 0, pool_limited)
 
 session = session.extend(
     "chapter 1: completed-result CB",
     [successes >= 0, failures >= 0, min_samples > 0,
-     failure_threshold > 0, offered >= 0],
+     failure_threshold > 0, offered >= 0, workers > 0,
+     occupied >= 0, occupied <= workers],
     {
         "actual_samples": successes + failures,
         "actual_failures": failures,
@@ -268,9 +272,18 @@ session = session.extend(
         "failure_threshold": failure_threshold,
         "cb_open": trip,
         "cb_applied_open": trip,
+        "pool_capacity": workers,
+        "pool_occupied": occupied,
         "offered": offered,
         "sent": sent,
     },
+).add_contract(
+    ControllerContract(
+        "A0: BFF pool capacity",
+        lambda s: And(s["pool_occupied"] >= 0, s["pool_occupied"] <= s["pool_capacity"]),
+        lambda s: s["sent"] <= s["pool_capacity"] - s["pool_occupied"],
+        lambda s: s["pool_occupied"] + s["sent"] <= s["pool_capacity"],
+    )
 ).add_contract(
     ControllerContract(
         "A1: CB feedback",
@@ -283,9 +296,9 @@ session = session.extend(
     )
 )
 session.check_contracts(
-    {"A1: CB feedback": unsat},
-    {"A1: CB feedback": unsat},
-    {"A1: CB feedback": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat},
 )
 ```
 

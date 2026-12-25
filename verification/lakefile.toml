@@ -1,8 +1,0 @@
-name = "reliability-verification"
-defaultTargets = ["Reliability"]
-
-[leanOptions]
-warningAsError = true
-
-[[lean_lib]]
-name = "Reliability"

@@ -131,7 +131,10 @@ status_trip = And(
     status_samples >= previous["min_samples"],
     status_failures >= previous["failure_threshold"],
 )
-status_sent = If(status_trip, 0, previous["offered"])
+pool_available = previous["pool_capacity"] - previous["pool_occupied"]
+pool_limited = If(previous["offered"] < pool_available,
+                  previous["offered"], pool_available)
+status_sent = If(status_trip, 0, pool_limited)
 
 status_only = session.extend(
     "chapter 2: status-only refusal feedback",
@@ -158,14 +161,14 @@ status_only = session.extend(
     )
 )
 status_only.check_contracts(
-    {"A1: CB feedback": sat, "A2: admission budget": sat},
-    {"A1: CB feedback": unsat, "A2: admission budget": unsat},
-    {"A1: CB feedback": unsat, "A2: admission budget": sat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": sat, "A2: admission budget": sat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": sat},
 )
 check_counterexample(
     "H2-1: normal refusals block a processable request",
     [*status_only.constraints, previous["actual_failures"] == 0,
-     physical_capacity >= budget, previous["offered"] > 0,
+     physical_capacity >= budget, previous["offered"] > 0, pool_available > 0,
      previous["offered"] <= budget],
     And(refusals > 0, status_trip, status_sent == 0),
     sat,
@@ -261,13 +264,13 @@ session = status_only.extend(
         "observed_failures": reason_failures,
         "cb_open": reason_trip,
         "cb_applied_open": reason_trip,
-        "sent": If(reason_trip, 0, previous["offered"]),
+        "sent": If(reason_trip, 0, pool_limited),
     },
 )
 session.check_contracts(
-    {"A1: CB feedback": unsat, "A2: admission budget": sat},
-    {"A1: CB feedback": unsat, "A2: admission budget": unsat},
-    {"A1: CB feedback": unsat, "A2: admission budget": sat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": sat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": unsat},
+    {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat, "A2: admission budget": sat},
 )
 check_counterexample(
     "H2-1 after accurate classification",

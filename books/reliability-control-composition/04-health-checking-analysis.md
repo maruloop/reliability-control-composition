@@ -147,6 +147,12 @@ check_counterexample(
     [now, excluded2],
 )
 check_counterexample(
+    "healthy registered replica remains excluded after exclusion expires",
+    [*session.constraints, registered1, ready1, probe1, excluded1 <= now],
+    Not(eligible1),
+    unsat,
+)
+check_counterexample(
     "a removed replica is never selected",
     [*session.constraints, ~registered1],
     chosen == 1,

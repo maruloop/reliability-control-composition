@@ -4,11 +4,11 @@ title: "24-3 設計判断 — 停止理由を伝えてから切る"
 
 ## 観測と前提
 
-Drain開始後は新規受付を止め、in-flight処理に終了期限を与える。LBからの除外と既存接続の終了は同時ではない。BFFは停止理由を通常障害から分け、残りDeadline内だけ代替送信を行う。
+Drain開始後は新規受付を止め、in-flight処理に終了期限を与える。LBからの除外と既存接続の終了は同時ではない。Z3Pyでは、停止理由と同じ試行のCancellation確認が正確である条件を置く。BFFは停止理由を通常障害から分け、残りDeadline内だけ代替送信を行う。
 
 ## 今回の設計判断
 
-Scale Inと更新では、LB除外、Drain通知、grace period、強制終了を順に実行する。期限を超えた処理は理由を付けて返し、Retry Budgetと冪等性の条件を満たす場合だけ再送する。AutoscalerはDrain中Replicaを実容量から除外する。
+Scale Inと更新では、LB除外、Drain通知、grace period、強制終了を順に実行する。期限を超えた処理は理由を付けて返し、同じ試行の終了確認、Retry Budget、冪等性と残りDeadlineを満たす場合だけ再送する。AutoscalerはDrain中Replicaを実容量から除外する。
 
 ### 残る課題と採用条件
 

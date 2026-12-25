@@ -3,9 +3,9 @@ title: "1-2 合成・分析・検証 — フィードバックが届く前の枯
 ---
 
 :::message
-この節では、STAMPに基づく分析手法であるSTPAを使い、Circuit Breakerに求められる制御と安全制約を整理します。Leanによる形式検証で、モデル上の振る舞いを確かめます。
+この節ではSTPAでCircuit Breakerに求められる制御と安全制約を整理し、Z3Pyで完了結果が届く前の共有枠枯渇、復旧試行、予約枠の条件を調べます。
 
-分析と検証は専門的な内容です。実務に必要な制御や安全制約だけを把握したい方は、この節を飛ばして第3節へ進んでください。
+Z3Pyによる状態遷移と前提条件の検証は専門的な内容です。実務に必要な制御や安全制約を追いたい方は、この節を飛ばして第3節へ進んでください。
 
 [1-3 設計判断へ進む](./01-circuit-breaker-decisions)
 :::
@@ -86,29 +86,216 @@ Handbookに従い、UCAが選ばれる理由と、適切に選ばれたアクシ
 
 6. LS1-6　遮断の判断が共有される前に送信が始まる。 CBは枠が尽きる前に遮断を指示する。ディスパッチャが新しい制御状態を適用するまで遅延があり、その間に古い許可状態でサービスAへの送信が始まる。残りの共有枠が埋まり、後続のリクエストが待たされる。［CA1-1 → H1-1 → L1-1］
 
-## 5. Loss ScenarioをLeanで確かめる
+## 5. 前提と安全制約をZ3で確かめる
 
-Leanでは、BFFの共有スレッドの容量、需要、復旧試行数、CBの判定に必要な観測件数と失敗率の閾値を変数にします。集計窓の結果がCBに届くことと、OPENの待機時間が経過することは、それぞれイベントとして表します。サービスAへの呼び出しごとにBFFの枠を一つ使い、サービスBとサービスCの呼び出しは比較する間に枠を占有し続けないとします。
+CBの制御アルゴリズムは、観測した失敗件数が閾値に達すると通常送信を遮断します。ここでは失敗率の計算を失敗件数の閾値に抽象化し、必要な観測件数も変数にします。CBが観測する件数と、サービスAの処理が実際に失敗した件数は、別の情報として扱います。
 
-たとえば、共有枠が2枠あり、最初の失敗が届いた時点で観測件数と失敗率がともに閾値を満たす場合、次のような経路をたどります。
-
-| 起きたこと | CBあり | CBなし |
-| --- | --- | --- |
-| サービスAの応答待ちで2枠が埋まり、次のリクエストが届く。 | 最初の失敗を観測する前なので待つ。 | 同じように待つ。 |
-| サービスAへの呼び出しが1件失敗し、1枠が空く。 | 完了結果を観測してOPENになる。 | 新しい呼び出しを送れる。 |
-| 待機していたリクエストの処理を始め、さらに次のリクエストが届く。 | 先のリクエストに早くエラーを返し、1枠が空いている。 | 新しいサービスAの応答待ちが枠を埋め、さらに後続が待つ。 |
-
-クライアントがタイムアウトするには、この待ちがクライアント側の待機期限まで続く必要があります。モデルでは、その前の状態として後続のリクエストが処理枠を得られないことを確認します。
-
-| Loss Scenario | Leanで確認したこと |
+| 契約 | 内容 |
 | --- | --- |
-| LS1-1 | 完了結果の観測前に、CBの有無にかかわらず共有枠が埋まり、後続が待つ。 |
-| LS1-2 | 復旧後に以前の失敗を受け取り、処理できる要求を遮断する。 |
-| LS1-3 | 処理能力が十分に戻る前に復旧試行が成功し、通常送信の再開後に共有枠が埋まる。 |
-| LS1-4 | 試行を始める前に新しい成功を要求すると、待機時間が過ぎて要求が来ても遮断が続く。 |
-| LS1-5 | 実行中の試行を枠に数えない条件で、複数の試行が同時に共有枠を占有する。 |
-| LS1-6 | 遮断の決定と適用が別々に進む条件で、決定後の送信が空いた枠を使う。 |
+| Assumption A1 | 判定に使う観測件数と失敗件数は、対象の期間・サービスAの実際の完了結果に対応する。 |
+| Guarantee G1 | A1が成立する場合、CBは実際の結果に対応する閾値判定に従って遮断を決める。 |
+| Safety Constraint SC1 | 遮断が送信処理に適用された間、新たな通常送信を始めない。 |
 
-完了結果だけを待つ場合には、CBがCLOSEDのときに通常送信を通すという仕様を守っていても、枯渇しうります。送信時点の実際の占有数を使い、サービスAへの新規送信に使わない枠を確保すれば、空き枠のある状態からその送信で最後の枠が埋まるのを防げます。この性質には、観測した枠の確認と取得が同じ判断で行われることが必要です。
+A1は結果が正しく届くことについての前提で、結果がいつ届くかは保証しません。最初の完了より先に共有枠が埋まる場合、CBが局所仕様を守っていてもH1-1が起こるかを、別の問い合わせで確認します。
 
-各経路と対策は `verification/Reliability/CircuitBreaker.lean` に置いています。`verification` で `lake build` を実行すると、OPENを適用した後の遮断、実行中の復旧試行を数える場合の上限、待機時間が過ぎた後に届く要求から復旧試行を始められる条件も検査できます。サービスAの結果を評価しても、サービスBとサービスCを含む他のサービス向けCBの状態が変わらないことも確認します。
+次のコードは `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 1` で実行できます。SATは条件を満たす割当てがあること、UNSATは指定したモデルと条件の範囲で割当てがないことを意味します。CBの状態と契約は `session` に登録し、後の章で同じ契約を現在の合成状態に対して再検査します。
+
+```python
+from z3 import And, Bool, If, Implies, Int, Not, sat, unsat
+
+from verification.z3_model import (
+    ControllerContract,
+    check_counterexample,
+    check_guarantee,
+    check_invariant_base,
+    check_invariant_step,
+)
+
+workers = Int("c1_workers")
+arrivals = Int("c1_arrivals")
+completed = Int("c1_completed")
+started = If(arrivals < workers, arrivals, workers)
+waiting = arrivals - started
+initial_window = [workers > 0, arrivals > workers, completed == 0]
+
+check_counterexample(
+    "LS1-1: pool exhausted before feedback",
+    initial_window,
+    And(started - completed == workers, waiting > 0),
+    sat,
+    [workers, arrivals, completed],
+)
+
+freed = Int("c1_freed")
+after_trip_occupied = started - freed
+without_cb_occupied = after_trip_occupied + freed
+with_cb_occupied = after_trip_occupied
+after_feedback = [workers > 0, arrivals - workers >= freed, freed > 0, freed <= workers]
+check_counterexample(
+    "LS1-1: without CB the freed slots fill again",
+    after_feedback,
+    without_cb_occupied == workers,
+    sat,
+    [workers, freed],
+)
+check_guarantee(
+    "OPEN prevents new normal calls but keeps existing calls",
+    after_feedback,
+    freed > 0,
+    And(with_cb_occupied == workers - freed, with_cb_occupied < workers),
+)
+
+capacity = Int("c1_service_capacity")
+old_samples = Int("c1_old_samples")
+old_failures = Int("c1_old_failures")
+minimum = Int("c1_old_minimum")
+threshold = Int("c1_old_threshold")
+old_trip = And(old_samples >= minimum, old_failures >= threshold)
+check_counterexample(
+    "LS1-2: old failures block a recovered service",
+    [workers > 0, capacity >= workers, old_samples > 0,
+     old_failures > 0, old_failures <= old_samples,
+     minimum > 0, threshold > 0, arrivals > 0],
+    old_trip,
+    sat,
+    [workers, capacity, old_samples, old_failures, minimum, threshold],
+)
+
+probe = Int("c1_successful_probe")
+normal_demand = Int("c1_normal_demand")
+normal_started = If(normal_demand < workers, normal_demand, workers)
+probe_success = And(probe > 0, probe <= capacity)
+check_counterexample(
+    "LS1-3: one successful probe precedes saturation",
+    [workers > 0, capacity > 0, capacity < workers,
+     normal_demand > workers],
+    And(probe_success, normal_started == workers, normal_demand > normal_started),
+    sat,
+    [workers, capacity, probe, normal_demand],
+)
+
+wait_elapsed = Bool("c1_wait_elapsed")
+prior_success = Bool("c1_prior_probe_success")
+can_start_probe = And(wait_elapsed, prior_success)
+check_counterexample(
+    "LS1-4: requiring prior success prevents the first probe",
+    [workers > 0, capacity >= workers, wait_elapsed, Not(prior_success)],
+    Not(can_start_probe),
+    sat,
+    [workers, capacity, wait_elapsed, prior_success],
+)
+
+probe_budget = Int("c1_probe_budget")
+probe_demand_1 = Int("c1_probe_demand_1")
+probe_demand_2 = Int("c1_probe_demand_2")
+first_probe = If(probe_demand_1 < probe_budget, probe_demand_1, probe_budget)
+first_probe = If(first_probe < workers, first_probe, workers)
+second_probe = If(probe_demand_2 < probe_budget, probe_demand_2, probe_budget)
+second_probe = If(second_probe < workers - first_probe, second_probe, workers - first_probe)
+check_counterexample(
+    "LS1-5: uncounted in-flight probes fill the pool",
+    [workers > 0, probe_budget > 0, probe_demand_1 > 0, probe_demand_2 > 0],
+    And(first_probe + second_probe == workers, first_probe + second_probe > probe_budget),
+    sat,
+    [workers, probe_budget, probe_demand_1, probe_demand_2],
+)
+
+occupied_before_apply = Int("c1_occupied_before_apply")
+demand_before_apply = Int("c1_demand_before_apply")
+available_before_apply = workers - occupied_before_apply
+sent_before_apply = If(demand_before_apply < available_before_apply,
+                       demand_before_apply, available_before_apply)
+check_counterexample(
+    "LS1-6: send occurs between OPEN decision and application",
+    [workers > 0, occupied_before_apply >= 0, occupied_before_apply < workers,
+     demand_before_apply > available_before_apply,
+     old_samples > 0, old_failures > 0, old_failures <= old_samples,
+     minimum > 0, threshold > 0],
+    And(old_trip, occupied_before_apply + sent_before_apply == workers),
+    sat,
+    [workers, occupied_before_apply, demand_before_apply,
+     old_samples, old_failures, minimum, threshold],
+)
+
+occupied = Int("c1_occupied")
+demand = Int("c1_demand")
+reserved = Int("c1_reserved")
+available = If(workers - reserved > occupied, workers - reserved - occupied, 0)
+admitted = If(demand < available, demand, available)
+reserve_conditions = [workers > 0, occupied >= 0, occupied < workers, demand >= 0, reserved > 0]
+check_guarantee(
+    "a positive atomic reservation preserves a free slot",
+    reserve_conditions,
+    reserved > 0,
+    occupied + admitted < workers,
+)
+
+initial_occupancy = Int("c1_initial_occupancy")
+next_occupancy = Int("c1_next_occupancy")
+check_invariant_base(
+    "reserved-slot invariant base",
+    [workers > 0, initial_occupancy == 0],
+    initial_occupancy < workers,
+)
+check_invariant_step(
+    "reserved-slot invariant step",
+    [workers > 0, occupied >= 0, demand >= 0, reserved > 0,
+     next_occupancy == occupied + admitted],
+    occupied < workers,
+    next_occupancy < workers,
+)
+
+successes = Int("c1_successes")
+failures = Int("c1_failures")
+min_samples = Int("c1_min_samples")
+failure_threshold = Int("c1_failure_threshold")
+offered = Int("c1_offered")
+observed_samples = successes + failures
+observed_failures = failures
+trip = And(observed_samples >= min_samples, observed_failures >= failure_threshold)
+sent = If(trip, 0, offered)
+
+session = session.extend(
+    "chapter 1: completed-result CB",
+    [successes >= 0, failures >= 0, min_samples > 0,
+     failure_threshold > 0, offered >= 0],
+    {
+        "actual_samples": successes + failures,
+        "actual_failures": failures,
+        "observed_samples": observed_samples,
+        "observed_failures": observed_failures,
+        "min_samples": min_samples,
+        "failure_threshold": failure_threshold,
+        "cb_open": trip,
+        "cb_applied_open": trip,
+        "offered": offered,
+        "sent": sent,
+    },
+).add_contract(
+    ControllerContract(
+        "A1: CB feedback",
+        lambda s: And(s["observed_samples"] == s["actual_samples"],
+                      s["observed_failures"] == s["actual_failures"]),
+        lambda s: s["cb_open"] == And(
+            s["actual_samples"] >= s["min_samples"],
+            s["actual_failures"] >= s["failure_threshold"]),
+        lambda s: Implies(s["cb_applied_open"], s["sent"] == 0),
+    )
+)
+session.check_contracts(
+    {"A1: CB feedback": unsat},
+    {"A1: CB feedback": unsat},
+    {"A1: CB feedback": unsat},
+)
+```
+
+| 問い | 結果と範囲 |
+| --- | --- |
+| 最初の完了前に共有枠が埋まるか | SAT。空の枠への送信と後続要求の到着を一回の判断で表した反例です。 |
+| LS1-2〜LS1-6の条件下で危険な状態になり得るか | それぞれSAT。古い完了結果、部分復旧、試行の開始条件・数、遮断の決定と適用の間を、それぞれ別の簡略モデルで表しています。 |
+| 完了後、遮断なしで空き枠が再び埋まるか | SAT。新たな需要が空き枠以上ある条件です。 |
+| OPENを適用すると通常送信を止められるか | UNSAT。遮断を送信処理へ即時に適用し、既存の処理は維持するモデルです。 |
+| 正の予約枠は維持できるか | 初期状態と一回の遷移の帰納ステップがともにUNSAT。占有数の確認と枠の取得が原子的で、占有数の減少を含む他の遷移もこの条件を保つことが必要です。 |
+| A1とG1、SC1 | それぞれの違反はUNSAT。第1章では観測値を実際の完了結果と同一として定義しています。 |
+
+LS1-2〜LS1-6はそれぞれの条件と前後の判断を切り出した反例候補で、すべてのイベントを含む長い実行列の到達可能性は検査していません。ユーザーのタイムアウトについても、待ちの長さを表す別の時間モデルが必要です。第2章では、サービスAが正常な受付拒否を返したときにA1が維持されるかを調べます。

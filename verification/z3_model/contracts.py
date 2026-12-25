@@ -26,8 +26,11 @@ def expect_result(
         return model
     symbol_list = tuple(symbols)
     if symbol_list:
-        for symbol in symbol_list:
-            print(f"  {symbol} = {model.eval(symbol, model_completion=True)}")
+        for index, symbol in enumerate(symbol_list, start=1):
+            label = str(symbol)
+            if len(label) > 100 or "\n" in label:
+                label = f"expression[{index}]"
+            print(f"  {label} = {model.eval(symbol, model_completion=True)}")
     else:
         print(f"  witness = {model}")
     return model

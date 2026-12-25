@@ -66,7 +66,7 @@ class Composition:
 
         if not self.state_values:
             raise ValueError("the cumulative composition has no state")
-        model_name = " + ".join(self.stages)
+        model_name = f"composition through {self.stages[-1]} ({len(self.stages)} stages)"
         expect_result(f"{model_name} is satisfiable", self.constraints, sat, show_model=False)
         state = self.state
         for contract in self.contracts:

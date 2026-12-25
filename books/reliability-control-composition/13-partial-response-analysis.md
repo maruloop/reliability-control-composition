@@ -19,7 +19,7 @@ title: "13-2 合成・分析・検証 — 部分応答の意味を制御する"
 
 ## 2. 制御構造
 
-Partial Response Controllerは、サービスAとサービスB・Cの結果、各結果の必須性、残り時間を観測する。制御対象は応答の完全性と返却時点である。プロセスモデルは「必須結果がそろったか」「Cは未完了か」「欠損理由はtimeoutか拒否か」を保持する。CBのOPENは未送信を意味し、サービスCの障害そのものとは数えない。
+Partial Response Controllerは、サービスA、サービスBとサービスCの結果、各結果の必須性、残り時間を観測する。制御対象は応答の完全性と返却時点である。プロセスモデルは「必須結果がそろったか」「サービスCは未完了か」「欠損理由はtimeoutか拒否か」を保持する。CBのOPENは未送信を意味し、サービスCの障害そのものとは数えない。
 
 制御対象は集約応答の完全性、プロセスモデルは必須結果・任意結果・欠損理由、フィードバックは各サービスの完了結果とDeadlineです。
 
@@ -29,9 +29,9 @@ Partial Response Controllerは、サービスAとサービスB・Cの結果、�
 
 | ガイドワード | 危険になる文脈を含むUCA | 対応H／LS |
 |---|---|---|
-| 提供しない | A・Bが成功しCだけが期限不足なのに部分応答を返さず、機能を停止する | H13-2／LS13-2 |
-| 提供する | AまたはBが欠けたまま完全応答を返す | H13-1／LS13-1 |
-| 早すぎる・遅すぎる・順序違い | Cを待ち続け返却予約を超える、またはCのtimeout確定前に欠損とする | H13-2／LS13-2 |
+| 提供しない | サービスAとサービスBが成功し、サービスCだけが期限不足なのに部分応答を返さず、機能を停止する | H13-2／LS13-2 |
+| 提供する | サービスAまたはサービスBが欠けたまま完全応答を返す | H13-1／LS13-1 |
+| 早すぎる・遅すぎる・順序違い | サービスCを待ち続け返却予約を超える、またはサービスCのtimeout確定前に欠損とする | H13-2／LS13-2 |
 | 早く止めすぎる・長く適用しすぎる | 復旧後もdegradedを返し続ける | H13-1／LS13-6 |
 
 ### CA13-2　欠損理由と必須性を表示する
@@ -39,7 +39,7 @@ Partial Response Controllerは、サービスAとサービスB・Cの結果、�
 | ガイドワード | 危険になる文脈を含むUCA | 対応H／LS |
 |---|---|---|
 | 提供しない | 欠損サービスが表示されず完全応答と誤認する | H13-1／LS13-3 |
-| 提供する | Cの欠損をAの欠損として表示する | H13-1／LS13-4 |
+| 提供する | サービスCの欠損をサービスAの欠損として表示する | H13-1／LS13-4 |
 | 早すぎる・遅すぎる・順序違い | CB OPENによる未送信を実障害と確定する | H13-2／LS13-5 |
 | 早く止めすぎる・長く適用しすぎる | 復旧後も古い理由コードを返す | H13-1／LS13-6 |
 
@@ -51,7 +51,7 @@ LS13-1ではサービスCの200 ms遅延を、BFFが必須依存先の失敗と�
 
 LS13-5ではCB OPENによる未送信をサービスCの実障害と同じ理由にし、LS13-6では任意のサービスCの欠損を完全な結果としてCacheへ保存します。
 
-第12章までの送信案がある場合に限り、サービスAの結果が到着し得るものとします。サービスBの結果は独立した入力です。サービスCには別のCBを置き、その遮断、返却予約と残り時間から送信・待機を決めます。第1章からのCBはサービスA向けであり、サービスCのCBとは別です。サービスCが間に合わなければ、Deadlineまで待ち続けずに欠損として扱います。
+第12章までの送信案がある場合に限り、サービスAの結果が到着し得るものとします。サービスBの結果は独立した入力です。サービスCには別のCBを置き、先行する観測件数と失敗件数から遮断を決めます。その遮断、返却予約と残り時間から送信・待機を決めます。第1章からのCBはサービスA向けであり、サービスCのCBとは別です。サービスCが間に合わなければ、Deadlineまで待ち続けずに欠損として扱います。
 
 A13は各結果の観測が実際の到着状態と一致することです。G13は観測上、サービスAとサービスBがそろった場合だけ成功とし、サービスCが欠けた成功に理由を付けることです。SC13は実際の必須情報がない成功や、実際にはサービスCが欠けている完全応答を返さないことです。観測を誤れば、ControllerがG13に従ってもSC13を破り得ます。
 
@@ -64,7 +64,10 @@ from verification.z3_model import ControllerContract, check_counterexample
 
 previous = session.state
 a_succeeds, b_succeeds = Bool("c13_a_succeeds"), Bool("c13_b_succeeds")
-c_succeeds, c_cb_open = Bool("c13_c_succeeds"), Bool("c13_c_cb_open")
+c_succeeds = Bool("c13_c_succeeds")
+c_cb_samples, c_cb_failures = Int("c13_c_cb_samples"), Int("c13_c_cb_failures")
+c_cb_minimum, c_cb_threshold = Int("c13_c_cb_minimum"), Int("c13_c_cb_threshold")
+c_cb_open = And(c_cb_samples >= c_cb_minimum, c_cb_failures >= c_cb_threshold)
 c_refusal_signal = Bool("c13_c_normal_refusal")
 c_latency = Int("c13_c_latency")
 observed_a, observed_b, observed_c = Bool("c13_observed_a"), Bool("c13_observed_b"), Bool("c13_observed_c")
@@ -86,7 +89,8 @@ reason = If(observed_c, 0, If(c_cb_open, 1,
 naive_success = Or(observed_a, observed_b)
 naive = session.extend(
     "chapter 13: success from one required result",
-    [c_latency >= 0],
+    [c_latency >= 0, c_cb_samples >= 0, c_cb_failures >= 0,
+     c_cb_failures <= c_cb_samples, c_cb_minimum > 0, c_cb_threshold > 0],
     {"response_actual_a": actual_a, "response_actual_b": actual_b,
      "response_actual_c": actual_c, "response_observed_a": observed_a,
      "response_observed_b": observed_b, "response_observed_c": observed_c,
@@ -213,6 +217,12 @@ check_counterexample(
         session.state["response_reason"] == 1),
     sat,
     [actual_a, actual_b, actual_c, c_cb_open, success, degraded],
+)
+check_counterexample(
+    "C circuit opens with zero observed failures",
+    [*session.constraints, c_cb_failures == 0],
+    c_cb_open,
+    unsat,
 )
 check_counterexample(
     "open C circuit sends a request or counts an unsent failure",

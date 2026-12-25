@@ -111,6 +111,10 @@ lb = session.extend(
      replica1_actual >= 0, replica2_actual >= 0, shared_quota >= 0],
     {
         "replica_chosen": chosen,
+        "replica1_observed_budget": replica1_observed,
+        "replica2_observed_budget": replica2_observed,
+        "replica1_actual_capacity": replica1_actual,
+        "replica2_actual_capacity": replica2_actual,
         "replica_observed": chosen_observed,
         "replica_actual": chosen_actual,
         "quota_observed": shared_quota,

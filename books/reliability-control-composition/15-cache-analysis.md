@@ -123,7 +123,8 @@ naive = session.extend(
                         s["cache_request_generation"] == s["cache_observed_generation"],
                         s["cache_observed_valid"],
                         s["cache_now"] - s["cache_observed_origin"] <= s["cache_ttl"])),
-            s["cache_miss_sent"] <= s["cache_miss_limit"]),
+            s["cache_miss_sent"] <= s["cache_miss_limit"],
+            Implies(s["cache_hit"], Not(s["response_c_attempted"]))),
         lambda s: And(
             Implies(s["cache_hit"],
                     And(s["cache_request_user"] == s["cache_entry_user"],
@@ -132,7 +133,8 @@ naive = session.extend(
                         s["cache_request_generation"] == s["cache_actual_generation"],
                         s["cache_actual_valid"],
                         s["cache_now"] - s["cache_actual_origin"] <= s["cache_ttl"])),
-            s["cache_miss_sent"] <= s["cache_miss_limit"]),
+            s["cache_miss_sent"] <= s["cache_miss_limit"],
+            Implies(s["cache_hit"], Not(s["response_c_attempted"]))),
     )
 )
 naive.check_contracts(
@@ -240,6 +242,12 @@ check_counterexample(
     And(hit, now - actual_origin > ttl),
     sat,
     [now, actual_origin, observed_origin, ttl],
+)
+check_counterexample(
+    "positive cache hit still sends a C request",
+    session.constraints,
+    And(hit, session.state["response_c_attempted"]),
+    unsat,
 )
 check_counterexample(
     "cache hit masks an unhealthy origin",

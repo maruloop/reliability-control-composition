@@ -131,7 +131,8 @@ check_counterexample(
 
 current_fits = actual_remaining >= estimated_cost + reserve
 sent = If(current_fits, previous["sent"], 0)
-probe_sent = And(probe_requested, current_fits)
+probe_sent = And(probe_requested, current_fits,
+                 previous["cb_probe_pending"] < previous["cb_probe_limit"])
 probe_failure_counted = And(probe_sent, probe_failed)
 session = stale.extend(
     "chapter 9: current deadline and unsent classification",
@@ -140,6 +141,7 @@ session = stale.extend(
         "deadline_observed_remaining": actual_remaining,
         "deadline_probe_sent": probe_sent,
         "deadline_probe_failure_counted": probe_failure_counted,
+        "cb_probe_pending": previous["cb_probe_pending"] + If(probe_sent, 1, 0),
         "sent": sent, "limiter_admitted": sent, "limiter_total_arrivals": sent,
         "retry_permitted": If(current_fits, previous["retry_permitted"], 0),
         "cancellation_retry_started": And(current_fits, previous["cancellation_retry_started"]),
@@ -188,7 +190,7 @@ check_counterexample(
 | 古い残り時間で、現在の時間に収まらない送信を許すか | SAT。推定時間が実際の時間と一致していても、経過時間により成立します。 |
 | 未送信を失敗に数えたり、短期限の要求をProbeに割り当てたりできるか | SAT。いずれも適切な分類・割当条件を加える前の反例です。 |
 | 現在の残り時間が不足するときに送信するか | UNSAT。通常送信とRetryの両方に条件を適用します。 |
-| 未送信のProbeを失敗に数えるか | UNSAT。Probeを送ったことが失敗計上の条件です。 |
+| 未送信のProbeを失敗に数えるか | UNSAT。Probeを送ったことが失敗計上の条件で、第1章からの共有Probe枠も送信前に確認します。 |
 | 現在の時間を使えばSC9は常に成立するか | SATの反例が残ります。推定時間が実際より短ければ、送信後に期限を超え得ます。A9を満たすとSC9違反はUNSATです。 |
 
 このモデルは一回の送信判断です。時計の同期、実行時間の予測精度、通信遅延とCancellationの到達は保証していません。未送信の分類をCBへ正確に伝えることも、実際の実装で確かめる条件です。

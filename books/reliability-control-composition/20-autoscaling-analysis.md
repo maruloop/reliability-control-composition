@@ -88,9 +88,9 @@ CBとRate Limiterが流入を抑えると、サービスAで観測できる「�
 
 一回のScale Inで減る容量と、その後に残る容量を変数にします。残る容量が削除するReplica一台分以上という条件は、Scale In前に少なくとも二台分の容量があるという抽象化です。低CPUは「実流入の二倍が現在の容量未満」とします。CPUが流入に比例し、同じ単位・同じ期間で測れる単純なモデルです。
 
-A20aは「低CPUならScale In後も潜在需要を処理できる」という従来のCPU代理指標の前提です。G20aは低CPUの場合だけScale Inを選ぶこと、SC20aはScale In後の容量が潜在需要以上であることです。需要を入口で別途観測する制御のA20bは、その観測が実際の需要と一致することです。G20bは観測した需要がScale In後の容量に収まる場合だけ縮小すること、SC20bも実際の需要を処理できる容量を保つことです。
+A20aは「低CPUならScale In後も潜在需要を処理できる」という従来のCPU代理指標の前提です。G20aは低CPUの場合だけScale Inを選ぶこと、SC20aはScale In後の容量が潜在需要以上であることです。需要を入口で別途観測する制御のA20bは、その観測が実際の需要と一致することです。G20bは観測した需要がScale In後の容量に収まる場合だけ縮小し、流入・遮断・拒否・保留の合計を保つこと、SC20bも実際の需要を処理できる容量を保つことです。
 
-さらに、新ReplicaのLocal Cacheが冷えている間は、新しい要求一件が共有DB処理を最大一件使うとします。新旧の送信が同じ空き枠を独立に取る場合と、先行送信後の残余枠から予約する場合を比較します。各共有枠は同じ時間窓の同じ単位に正規化した集計値です。
+さらに、新ReplicaのLocal Cacheが冷えている間は、新しい要求一件が共有DB処理を最大一件使うとします。第19章までの送信をCPU観測時点の流量とし、まだ保留中の需要から新たに送る分を同じCB・Deadline・Throttle・Admission経路に加算します。新旧の送信が同じ空き枠を独立に取る場合と、先行送信後の残余枠から予約する場合を比較します。各共有枠は同じ時間窓の同じ単位に正規化した集計値です。追加送信は先行候補が観測上適格な場合にも限定する保守的なモデルです。
 
 次のコードは `mise exec -- uv run --project verification python verification/run_chapters.py --chapter 20` で第1章から累積して実行します。
 
@@ -109,7 +109,11 @@ flow = previous["sent"]
 low_cpu = 2 * flow < capacity_before
 new_ready, new_cache_warm = Bool("c20_new_ready"), Bool("c20_new_cache_warm")
 new_demand = Int("c20_new_replica_demand")
-new_requested = If(And(new_ready, Not(new_cache_warm)), new_demand, 0)
+new_allowed = And(new_ready, Not(new_cache_warm), Not(previous["cb_applied_open"]),
+                  previous["deadline_actual_remaining"] >=
+                  previous["deadline_estimated_cost"] + previous["deadline_reserve"],
+                  previous["health_selected_eligible"], previous["panic_selected_available"])
+new_requested = If(new_allowed, If(new_demand < other_held, new_demand, other_held), 0)
 
 
 def minimum(left, right):
@@ -122,34 +126,32 @@ def allocate(amount, reserve_existing):
               previous["permit_bff_limit"] - previous["permit_bff_actual"] - existing,
               previous["permit_service_limit"] - previous["permit_service_actual"] - existing,
               previous["permit_db_limit"] - previous["permit_db_actual"] - existing,
-              previous["quota_actual"] - existing)
+              previous["quota_actual"] - existing,
+              previous["throttle_limit"] - flow,
+              previous["limiter_budget"] - previous["limiter_admitted"],
+              previous["limiter_frontdoor_capacity"] - previous["limiter_total_arrivals"],
+              previous["replica_observed"] - flow,
+              If(previous["panic"], previous["panic_budget"] - flow, new_demand))
     for bound in bounds:
         amount = minimum(amount, bound)
     return amount
 
 
-def connect(scale_down, new_db, atomic):
-    bff_used = previous["permit_bff_actual"] + new_db
-    service_used = previous["permit_service_actual"] + new_db
-    db_used = previous["permit_db_actual"] + new_db
-    quota_left = previous["quota_actual"] - new_db
+def connect(scale_down, new_db):
+    total = flow + new_db
     return {
         "scale_demand": demand, "scale_observed_demand": observed_demand,
-        "scale_flow": flow, "scale_blocked": blocked, "scale_rejected": rejected,
-        "scale_other_held": other_held, "scale_per_replica": per_replica,
+        "scale_flow": flow, "scale_current_flow": total,
+        "scale_blocked": blocked, "scale_rejected": rejected,
+        "scale_other_held": other_held - new_db, "scale_per_replica": per_replica,
         "scale_capacity_before": capacity_before, "scale_capacity_after": capacity_after,
         "scale_low_cpu": low_cpu, "scale_down": scale_down,
         "scale_post_capacity": If(scale_down, capacity_after, capacity_before),
         "scale_new_db": new_db, "scale_new_ready": new_ready,
-        "scale_new_cache_warm": new_cache_warm,
-        "pool_occupied": previous["pool_occupied"] + new_db,
-        "permit_bff_actual": bff_used, "permit_service_actual": service_used,
-        "permit_db_actual": db_used,
-        "permit_bff_observed": bff_used if atomic else previous["permit_bff_observed"],
-        "permit_service_observed": service_used if atomic else previous["permit_service_observed"],
-        "permit_db_observed": db_used if atomic else previous["permit_db_observed"],
-        "quota_actual": quota_left,
-        "quota_observed": quota_left if atomic else previous["quota_observed"],
+        "scale_new_cache_warm": new_cache_warm, "scale_new_allowed": new_allowed,
+        "sent": total,
+        "limiter_admitted": previous["limiter_admitted"] + new_db,
+        "limiter_total_arrivals": previous["limiter_total_arrivals"] + new_db,
     }
 
 
@@ -162,7 +164,7 @@ naive = session.extend(
      demand == flow + blocked + rejected + other_held,
      blocked == If(previous["cb_applied_open"], demand, 0),
      rejected <= previous["limiter_refusals"], new_demand >= 0],
-    connect(low_cpu, naive_db, False),
+    connect(low_cpu, naive_db),
 ).add_contract(
     ControllerContract(
         "A20a: CPU demand proxy",
@@ -174,18 +176,21 @@ naive = session.extend(
     ControllerContract(
         "A20b: upstream demand observation",
         lambda s: s["scale_observed_demand"] == s["scale_demand"],
-        lambda s: Implies(s["scale_down"],
-                          s["scale_observed_demand"] <= s["scale_capacity_after"]),
+        lambda s: And(
+            Implies(s["scale_down"], s["scale_observed_demand"] <= s["scale_capacity_after"]),
+            s["scale_current_flow"] == s["sent"],
+            s["scale_demand"] == s["scale_current_flow"] + s["scale_blocked"] +
+                s["scale_rejected"] + s["scale_other_held"]),
         lambda s: s["scale_demand"] <= s["scale_post_capacity"],
     )
 )
 naive.check_contracts(
     {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
-     "A2: admission budget": sat, "A3: quota observation": sat,
+     "A2: admission budget": sat, "A3: quota observation": unsat,
      "A4: health evidence": sat, "A5: registration and readiness feedback": sat,
      "A6: retry replay safety": sat, "A7: throttle feedback": sat,
      "A8: cancellation confirmation": sat, "A9: deadline observation and estimate": sat,
-     "A10: permit accounting": sat, "A11: hedge failure-domain observation": sat,
+     "A10: permit accounting": unsat, "A11: hedge failure-domain observation": sat,
      "A12: priority capacity observation": sat, "A13: response result observation": sat,
      "A14: fallback metadata and failure observation": sat, "A15: cache metadata observation": sat,
      "A16: layered origin observation": sat, "A17: stale metadata and failure observation": sat,
@@ -193,11 +198,11 @@ naive.check_contracts(
      "A19: coalescing registry and waiter observation": sat,
      "A20a: CPU demand proxy": sat, "A20b: upstream demand observation": sat},
     {"A0: BFF pool capacity": sat, "A1: CB feedback": unsat,
-     "A2: admission budget": unsat, "A3: quota observation": unsat,
+     "A2: admission budget": unsat, "A3: quota observation": sat,
      "A4: health evidence": sat, "A5: registration and readiness feedback": unsat,
      "A6: retry replay safety": unsat, "A7: throttle feedback": unsat,
      "A8: cancellation confirmation": unsat, "A9: deadline observation and estimate": unsat,
-     "A10: permit accounting": unsat, "A11: hedge failure-domain observation": unsat,
+     "A10: permit accounting": sat, "A11: hedge failure-domain observation": unsat,
      "A12: priority capacity observation": unsat, "A13: response result observation": unsat,
      "A14: fallback metadata and failure observation": unsat, "A15: cache metadata observation": unsat,
      "A16: layered origin observation": unsat, "A17: stale metadata and failure observation": unsat,
@@ -274,7 +279,7 @@ new_db = allocate(new_requested, True)
 session = naive.extend(
     "chapter 20: upstream demand and shared capacity reservation",
     [],
-    connect(scale_down, new_db, True),
+    connect(scale_down, new_db),
 )
 session.check_contracts(
     {"A0: BFF pool capacity": unsat, "A1: CB feedback": unsat,
@@ -328,6 +333,27 @@ check_counterexample(
     sat,
 )
 check_counterexample(
+    "rerouting loses or duplicates counted demand",
+    session.constraints,
+    demand != (session.state["scale_current_flow"] + blocked + rejected +
+               session.state["scale_other_held"]),
+    unsat,
+)
+check_counterexample(
+    "new replica traffic bypasses an open circuit",
+    [*session.constraints, previous["cb_applied_open"]],
+    new_db > 0,
+    unsat,
+)
+check_counterexample(
+    "new replica traffic exceeds existing throttle or admission limits",
+    session.constraints,
+    Or(flow + new_db > previous["throttle_limit"],
+       previous["limiter_admitted"] + new_db > previous["limiter_budget"],
+       previous["limiter_total_arrivals"] + new_db > previous["limiter_frontdoor_capacity"]),
+    unsat,
+)
+check_counterexample(
     "reserved cold-cache work exceeds shared quota or permits",
     session.constraints,
     Or(flow + new_db > previous["quota_actual"],
@@ -346,6 +372,7 @@ check_counterexample(
 | CB OPEN中だけ縮小を禁じれば十分か | SATの反例があります。CBが閉じていてもAdmission拒否で流入が需要より少なくなる場合です。 |
 | CPUと現在容量だけで二つの需要状態を区別できるか | 同じ入力に異なる決定を要求する条件はUNSAT。決定的な制御器は同じ入力へ同じ結果を返します。 |
 | 上流需要を使うとCPU代理指標の前提も回復するか | いいえ。CPUの前提が偽でも縮小を禁止できる例はSATです。上流需要の観測が正確なA20bの下では、容量不足はUNSATです。 |
+| 新Replica向けの追加送信も先行するCBと受付を通るか | OPEN中の追加送信と、Throttle・Admissionの上限超過はいずれもUNSATです。 |
 | Cold CacheによるDB負荷はどうなるか | 旧送信と新Replicaが独立に残余枠を見る場合は共有Quota超過がSATです。既存送信後のBFF・サービスA・DB permitとQuotaを予約する場合、超過はUNSATです。 |
 
 このモデルは一回のScale In判断と同じ期間の負荷を表します。CPUの比例関係、観測の範囲、同じ試行の二重計上防止、容量予約の原子性は前提です。実際のHPAのStabilization Window、Replicaの起動・停止遅延、復旧試行から通常送信へ戻る進行性、Partitionごとの容量や複数期間のCache温まり方は検証していません。
